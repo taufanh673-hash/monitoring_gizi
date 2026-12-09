@@ -1,47 +1,77 @@
-# Argon Admin Dashboard: React.js, Vite, Material UI - Dark & Light Mode
+# Pantauan Gizi Karyawan
 
-Welcome to Argon Admin Dashboard, a sleek and feature-rich solution built with React.js, Vite, and Material UI, offering both dark and light mode themes. Empower your project with 11 meticulously crafted pages, including data management, user interaction, and insightful chart displays.
+Sistem React/Vite, Express, dan PostgreSQL untuk tiga role: Admin, Petugas Gizi, dan Karyawan. Bagian Petugas Gizi mendukung jadwal, draft pemeriksaan, pengukuran, lampiran, histori, dashboard, dan tindak lanjut.
 
-## Features
+## Prasyarat
 
-- **Dashboard Page:** An overview of key metrics and insights.
-- **Manage Team Page:** Efficiently handle team members with MUI DataGrid.
-- **Contacts Information:** Keep track of contacts effortlessly with a DataGrid.
-- **Invoices Balances Page:** Manage invoice balances conveniently using MUI DataGrid.
-- **Profile Form Page:** Create new user profiles seamlessly with Formik and Yup integration.
-- **Calendar Page:** Interactive calendar functionality powered by FullCalendar.
-- **FAQ Page:** Provide answers to common queries using MUI Accordion.
-- **Charts Pages:** Visualize data effectively with various chart types including Bar, Pie, Line, Geography, and Stream.
+- Node.js 22 atau lebih baru
+- PostgreSQL 16+ lokal dan Node.js yang tersedia di terminal
 
-## Demo
+## Menyiapkan database dan akun lokal
 
-Explore the live demo of Argon Admin Dashboard [here](https://argon-admin-dashboard.web.app/).
+Pastikan PostgreSQL lokal aktif. Jika database `monitor_gizi` belum ada, buat melalui pgAdmin. Lalu jalankan dari folder proyek:
 
-## Get Started
+```powershell
+if (-not (Test-Path server/.env)) { Copy-Item server/.env.example server/.env }
+npm install
+npm --prefix server install
+npm run db:migrate
+npm run db:seed
+```
 
-1. Clone the repository: `git clone https://github.com/ayoubhayda/react-admin-dashboard.git`
-2. Install dependencies: `npm install` or `yarn install`
-3. Start the development server: `npm run dev` or `yarn dev`
+Migrasi membuat tabel yang dibutuhkan API dan aman dijalankan ulang: migrasi yang telah tercatat dilewati. Seed tidak membuat akun atau data karyawan contoh secara otomatis.
 
-## Screenshots
+Jika database kosong dan belum memiliki Admin, isi `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (minimal 12 karakter), dan `BOOTSTRAP_ADMIN_NAME` di `server/.env`, lalu jalankan `npm run db:seed`. Kredensial tidak dicetak dan akun yang sudah ada tidak diubah. Hapus nilai bootstrap dari `.env` setelah akun berhasil dibuat.
 
-### Dark Mode
+## Menjalankan aplikasi
 
-![Dark Mode](https://res.cloudinary.com/duxego3ja/image/upload/v1709215626/argon-admin-dashboard/b6jztniqlakkglakrp4e.png)
+Jalankan API dan frontend di dua terminal, dari folder proyek.
 
-### Light Mode
+Terminal 1 — API:
 
-![Light Mode](https://res.cloudinary.com/duxego3ja/image/upload/v1709215626/argon-admin-dashboard/qf006k0kwkhrgmefengy.png)
+```powershell
+npm run server:dev
+```
 
+Terminal 2 — frontend:
 
-## Contributions and Feedback
+```powershell
+npm run dev
+```
 
-We welcome contributions and feedback from the community to enhance and improve Argon Admin Dashboard further. Feel free to submit pull requests or open issues for any suggestions or bug reports.
+Buka `http://localhost:5173`. Proxy Vite meneruskan `/api` ke API lokal pada port 4000. API memakai `DATABASE_URL` dari `server/.env`, sehingga UI, API, dan pgAdmin mengakses PostgreSQL lokal yang sama.
 
-## Free to Use
+## Mengubah kata sandi akun
 
-Argon Admin Dashboard is open-source and completely free to use. Download it, customize it, and streamline your operations with ease.
+Gunakan endpoint Admin agar kata sandi di-hash dengan bcrypt dan perubahan tercatat di audit:
 
-**Keywords:** React.js, Vite, Material UI, Admin Dashboard, Dark Mode, Light Mode, Data Management, Team Management, Calendar, Charts, Formik, Yup, Open Source.
+```powershell
+.\scripts\change-account-password.ps1 -AccountId 6
+```
 
-**Enjoy building awesome projects with Argon Admin Dashboard!**
+Masukkan kredensial Admin saat diminta, lalu kata sandi baru minimal 12 karakter. Ganti `6` dengan ID akun dari database.
+
+## Pengaturan
+
+- Konfigurasi API dan database berada di `server/.env`; jangan masukkan file itu ke Git.
+- `.env.example` berisi nilai khusus pengembangan lokal. Ganti `JWT_SECRET` dengan nilai acak minimal 32 karakter sebelum menjalankan lingkungan selain lokal.
+- Lampiran pemeriksaan disimpan di `server/uploads` secara default; folder ini diabaikan Git.
+- `npm run db:migrate`, `npm run db:seed`, `npm run build`, `npm run server:dev`, dan `npm run server:start` tersedia dari root.
+- `npm run test:server` menjalankan unit test keamanan autentikasi/RBAC, kalkulasi, dan perlindungan cohort.
+
+## Dokumentasi tahapan
+
+- [Panduan Petugas dan Karyawan](docs/user-guide.md)
+- [Panduan Admin](docs/admin-guide.md)
+- [Ringkasan API](docs/api.md)
+- [Deployment, backup, dan restore](docs/deployment.md)
+- [Konfigurasi aturan kalkulasi](docs/rule-config.md)
+- [Rencana pengujian dan status bukti](docs/test-plan.md)
+
+## Docker Compose
+
+Workflow lokal utama tidak menggunakan Docker. Gunakan koneksi PostgreSQL lokal yang sama dengan pgAdmin melalui `server/.env`. File Docker yang tersisa hanya untuk deployment alternatif.
+
+## Batas fungsi pemeriksaan saat ini
+
+Layanan kalkulasi memakai konfigurasi rule berversi dan finalisasi menolak bila aturan resmi belum diterbitkan. Keputusan threshold klinis/risk/SLA (D02) dan anomali (D04) tetap perlu persetujuan pemilik aturan. Dashboard, tindak lanjut, direktori, data master, dan log audit menyediakan CSV, Excel XML `.xls`, serta dialog cetak untuk simpan PDF. Fondasi PostgreSQL dan health check telah diverifikasi lokal; pengujian CRUD dengan akun serta data pemeriksaan uji, dan siklus finalisasi end-to-end masih perlu dilakukan.

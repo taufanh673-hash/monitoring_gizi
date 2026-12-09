@@ -1,8 +1,13 @@
-import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 
-// https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
-  base: process.env.VITE_BASE_PATH || "/react-vite-deploy",
+  base: process.env.VITE_BASE_PATH || '/',
+  server: {
+    proxy: {
+      // Use the API connected to the local PostgreSQL configured in server/.env.
+      '/api': 'http://localhost:4000',
+    },
+  },
 });

@@ -1,0 +1,67 @@
+import { useEffect, useMemo, useState } from 'react';
+import { api } from '../../api.js';
+import { Heading, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
+
+const numberText = (value, digits = 1) => value === null || value === undefined || !Number.isFinite(Number(value))
+  ? '—'
+  : new Intl.NumberFormat('id-ID', { maximumFractionDigits: digits }).format(Number(value));
+const dateText = (value, style = 'medium') => value ? new Intl.DateTimeFormat('id-ID', { dateStyle: style }).format(new Date(`${String(value).slice(0, 10)}T00:00:00`)) : '—';
+const metric = (row, code) => row?.measurements?.[code]?.value ?? null;
+const calc = (row, code) => row?.calculations?.[code]?.value ?? null;
+const category = (row) => row?.calculations?.bmi?.category || 'Belum tersedia';
+
+function trendPath(rows, accessor) {
+  const points = rows.map((row) => Number(accessor(row))).filter(Number.isFinite);
+  if (points.length < 2) return '';
+  const min = Math.min(...points), max = Math.max(...points), spread = max - min || 1;
+  return points.map((value, index) => `${index ? 'L' : 'M'} ${(index / (points.length - 1)) * 560} ${180 - ((value - min) / spread) * 150}`).join(' ');
+}
+
+export function EmployeeHome({ user }) {
+  const [range, setRange] = useState(6);
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    api('/api/employee/me/history')
+      .then((result) => { if (active) setData(result); })
+      .catch((cause) => { if (active) setError(cause.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const history = data?.history || [];
+  const latest = history[0] || null;
+  const chartRows = useMemo(() => {
+    const cutoff = new Date(); cutoff.setMonth(cutoff.getMonth() - range);
+    return [...history].filter((row) => new Date(row.checked_at) >= cutoff).reverse();
+  }, [history, range]);
+  const nextSchedule = data?.next_schedule;
+
+  return <>
+    <Heading eyebrow="RUANG PRIBADI" title="Beranda & Riwayat Gizi Saya" description="Ringkasan pemeriksaan dan jadwal pribadi Anda." action={<Pill tone="green">Data pribadi</Pill>} />
+    {error && <div className="alert" role="alert">{error}</div>}
+    <div className="employee-welcome"><div><span className="eyebrow">SELAMAT DATANG</span><h2>{data?.employee?.name || user?.name || 'Karyawan'}</h2><p>{data?.employee ? `${data.employee.employee_no} · ${data.employee.unit_name}` : 'Informasi karyawan dimuat dari akun Anda.'}</p></div><span className="avatar large">{(data?.employee?.name || user?.name || 'K').slice(0, 1).toUpperCase()}</span></div>
+    <div className="metric-grid">
+      <Metric label="Berat Terakhir" value={latest ? `${numberText(metric(latest, 'weight_kg'))} kg` : '—'} delta={latest ? dateText(latest.checked_at) : 'Belum ada pemeriksaan final'} icon="scale" color="blue" />
+      <Metric label="BMI" value={numberText(calc(latest, 'bmi'))} delta={category(latest)} icon="heart" color="orange" />
+      <Metric label="BMR / TDEE" value={latest ? `${numberText(calc(latest, 'bmr'), 0)} / ${numberText(calc(latest, 'tdee'), 0)}` : '—'} delta="kkal per hari · jika tersedia" icon="gauge" color="purple" />
+      <Metric label="Jadwal Berikutnya" value={nextSchedule ? dateText(nextSchedule.due_date, 'medium') : '—'} delta={nextSchedule?.unit_name || 'Belum ada jadwal'} icon="schedules" />
+    </div>
+    <div className="dashboard-grid employee-grid">
+      <Panel title="Tren Berat Badan" subtitle="Pemeriksaan final dalam riwayat pribadi" action={<label className="chart-range"><span className="sr-only">Rentang grafik</span><select value={range} onChange={(event) => setRange(Number(event.target.value))}><option value={3}>3 bulan</option><option value={6}>6 bulan</option><option value={12}>12 bulan</option></select></label>}>
+        {chartRows.length > 1 ? <svg viewBox="0 0 560 200" className="employee-chart" preserveAspectRatio="none" role="img" aria-label="Grafik tren berat badan"><path d={trendPath(chartRows, (row) => metric(row, 'weight_kg'))} fill="none" stroke="currentColor" strokeWidth="3" /></svg> : <p className="empty-state">Grafik muncul setelah tersedia dua pemeriksaan final dengan berat badan.</p>}
+        <div className="trend-months">{chartRows.map((row) => dateText(row.checked_at, 'month')).join(' · ')}</div>
+      </Panel>
+      <Panel title="Informasi Petugas" subtitle="Catatan pemeriksaan pribadi"><div className="recommendation-card"><span className="welcome-icon">i</span><div><b>Gunakan hasil sebagai informasi pemantauan</b><p>Hasil pada halaman ini bukan diagnosis. Hubungi Petugas Gizi melalui jadwal pemeriksaan jika Anda memerlukan penjelasan.</p><small>{latest ? `Pemeriksaan terakhir · ${dateText(latest.checked_at)}` : 'Belum ada pemeriksaan final'}</small></div></div></Panel>
+    </div>
+    <Panel title="Riwayat Pemeriksaan Saya" subtitle="Informasi hanya dapat dilihat oleh Anda.">
+      <SimpleTable headers={['PERIODE', 'TANGGAL', 'BERAT', 'BMI', 'STATUS', 'CATATAN']}>
+        {history.map((row) => <tr key={row.id}><td><b>{dateText(row.checked_at, 'month')}</b></td><td>{dateText(row.checked_at)}</td><td>{metric(row, 'weight_kg') == null ? '—' : `${numberText(metric(row, 'weight_kg'))} kg`}</td><td>{numberText(calc(row, 'bmi'))}{calc(row, 'bmi') != null ? ` · ${category(row)}` : ''}</td><td><Pill tone="green">Final</Pill></td><td>{row.notes || '—'}</td></tr>)}
+      </SimpleTable>
+      {loading && <p className="empty-state">Memuat riwayat…</p>}
+      {!loading && !error && history.length === 0 && <p className="empty-state">Belum ada pemeriksaan final untuk akun Anda.</p>}
+    </Panel>
+  </>;
+}
