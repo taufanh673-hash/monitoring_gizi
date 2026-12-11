@@ -28,7 +28,8 @@ export function SchedulesPage({ onToast }) {
       ]);
       setRows(scheduleData.items || []);
       setUnits((unitData.items || []).filter((unit) => unit.status === 'active'));
-    } catch (e) { setError(e.message); }
+      return true;
+    } catch (e) { setError(e.message); return false; }
     finally { setLoading(false); }
   }, [period, unitId, status]);
 
@@ -41,20 +42,21 @@ export function SchedulesPage({ onToast }) {
     event.preventDefault();
     try {
       await api('/api/petugas/schedules', { method: 'POST', body: jsonBody({ ...form, unit_id: Number(form.unit_id) }) });
-      setEditing(false); onToast('Jadwal pemeriksaan berhasil dibuat.'); await load();
+      setEditing(false); const refreshed = await load();
+      onToast(refreshed ? 'Jadwal pemeriksaan berhasil dibuat.' : 'Jadwal tersimpan, tetapi daftar gagal dimuat ulang.');
     } catch (e) { setError(e.message); }
   };
   const updateStatus = async (row, nextStatus) => {
     try {
       await api(`/api/petugas/schedules/${row.id}`, { method: 'PATCH', body: jsonBody({ status: nextStatus }) });
-      onToast('Status jadwal diperbarui.'); await load();
+      const refreshed = await load(); onToast(refreshed ? 'Status jadwal diperbarui.' : 'Status tersimpan, tetapi daftar gagal dimuat ulang.');
     } catch (e) { setError(e.message); }
   };
   const remove = async (row) => {
-    if (!window.confirm(`Batalkan dan arsipkan jadwal ${row.unit_name} periode ${String(row.period).slice(0, 7)}?`)) return;
+    if (!window.confirm(`Hapus permanen jadwal ${row.unit_name} periode ${String(row.period).slice(0, 7)}? Jadwal yang memiliki pemeriksaan akan ditolak agar histori tetap utuh.`)) return;
     try {
       await api(`/api/petugas/schedules/${row.id}`, { method: 'DELETE' });
-      onToast('Jadwal dibatalkan.'); await load();
+      const refreshed = await load(); onToast(refreshed ? 'Jadwal dihapus permanen.' : 'Jadwal terhapus, tetapi daftar gagal dimuat ulang.');
     } catch (e) { setError(e.message); }
   };
 
@@ -94,7 +96,7 @@ export function SchedulesPage({ onToast }) {
               <select aria-label={`Ubah status jadwal ${row.unit_name}`} value={row.status} onChange={(e) => updateStatus(row, e.target.value)}>
                 <option value="scheduled">Terjadwal</option><option value="open">Berjalan</option><option value="completed">Selesai</option><option value="cancelled">Dibatalkan</option>
               </select>
-              {row.status !== 'cancelled' && <button className="more-btn" title="Batalkan jadwal" aria-label="Batalkan jadwal" onClick={() => remove(row)}><Icon name="trash" size={17} /></button>}
+              {row.status !== 'cancelled' && <button className="more-btn" title="Hapus permanen jadwal tanpa pemeriksaan" aria-label="Hapus permanen jadwal tanpa pemeriksaan" onClick={() => remove(row)}><Icon name="trash" size={17} /></button>}
             </div></td>
           </tr>;
         })}

@@ -5,6 +5,7 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { calculateNutritionResults } from './calculationService.js';
+import { countPendingStorageDeletions, enqueueStorageDeletion, processPendingStorageDeletions } from './storageLifecycle.js';
 
 const router = Router();
 const attachmentDir = process.env.ATTACHMENT_DIR || fileURLToPath(new URL('../uploads/', import.meta.url));
@@ -205,22 +206,29 @@ router.post('/schedules', asyncHandler(async (req, res, next) => {
   const period = monthDate(req.body.period);
   const unitId = Number(req.body.unit_id);
   const dueDate = String(req.body.due_date || '');
-  if (!period || !Number.isSafeInteger(unitId) || unitId < 1 || !dateOnly(dueDate))
-    return res.status(400).json({ message: 'Periode, unit kerja, dan tenggat yang valid wajib diisi.' });
+  if (!period || !Number.isSafeInteger(unitId) || unitId < 1 || !dateOnly(dueDate)
+      || dueDate.slice(0, 7) !== String(req.body.period || '').trim())
+    return res.status(400).json({ message: 'Periode, unit kerja, dan tenggat yang valid dalam bulan periode wajib diisi.' });
   const client = await req.app.locals.pool.connect();
   try {
     await client.query('BEGIN');
-    const unit = await client.query("SELECT id FROM units WHERE id=$1 AND status='active' AND deleted_at IS NULL", [unitId]);
+    const unit = await client.query("SELECT id FROM units WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE", [unitId]);
     if (!unit.rowCount) { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Unit kerja tidak aktif atau tidak ditemukan.' }); }
-    const exists = await client.query('SELECT id,status,deleted_at FROM exam_schedules WHERE unit_id=$1 AND period=$2', [unitId, period]);
-    if (exists.rowCount && !exists.rows[0].deleted_at && exists.rows[0].status !== 'cancelled') {
+    const existing = await client.query(
+      'SELECT id,status,deleted_at FROM exam_schedules WHERE unit_id=$1 AND period=$2 AND deleted_at IS NULL FOR UPDATE',
+      [unitId, period],
+    );
+    if (existing.rowCount && existing.rows[0].status !== 'cancelled') {
       await client.query('ROLLBACK'); return res.status(409).json({ message: 'Jadwal untuk unit dan periode tersebut sudah ada.' });
     }
-    const created = exists.rowCount
-      ? await client.query(`UPDATE exam_schedules SET due_date=$2,status='scheduled',deleted_at=NULL,updated_at=now()
-          WHERE id=$1 RETURNING id,period,unit_id,due_date,status`, [exists.rows[0].id, dueDate])
-      : await client.query(`INSERT INTO exam_schedules(period,unit_id,due_date,created_by)
-          VALUES($1,$2,$3,$4) RETURNING id,period,unit_id,due_date,status`, [period, unitId, dueDate, req.user.id]);
+    if (existing.rowCount) {
+      await client.query('UPDATE exam_schedules SET deleted_at=now(),updated_at=now() WHERE id=$1', [existing.rows[0].id]);
+      await client.query("UPDATE notifications SET status='cancelled' WHERE idempotency_key LIKE 'schedule:' || $1::text || ':%' AND status='queued'", [existing.rows[0].id]);
+    }
+    const created = await client.query(
+      'INSERT INTO exam_schedules(period,unit_id,due_date,created_by) VALUES($1,$2,$3,$4) RETURNING id,period,unit_id,due_date,status',
+      [period, unitId, dueDate, req.user.id],
+    );
     const schedule = created.rows[0];
     await client.query(`INSERT INTO notifications(user_id,channel,template,scheduled_at,idempotency_key)
       SELECT u.id,'in_app','schedule_reminder',v.scheduled_at,
@@ -230,8 +238,11 @@ router.post('/schedules', asyncHandler(async (req, res, next) => {
       WHERE e.unit_id=$3 AND e.status='active' AND e.deleted_at IS NULL
       ON CONFLICT(idempotency_key) DO UPDATE SET scheduled_at=EXCLUDED.scheduled_at
       WHERE notifications.status='queued'`, [schedule.id, dueDate, unitId]);
-    await writeAudit(client, req, exists.rowCount ? 'update' : 'create', 'exam_schedule', schedule.id,
-      exists.rows[0] || null, schedule);
+    if (existing.rowCount) {
+      await writeAudit(client, req, 'archive', 'exam_schedule', existing.rows[0].id,
+        existing.rows[0], { status: 'cancelled', deleted_at: 'set', replaced_by: schedule.id });
+    }
+    await writeAudit(client, req, 'create', 'exam_schedule', schedule.id, null, schedule);
     await client.query('COMMIT');
     res.status(201).json({ item: schedule });
   } catch (error) {
@@ -253,6 +264,13 @@ router.patch('/schedules/:id', asyncHandler(async (req, res, next) => {
     if (!before.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Jadwal tidak ditemukan.' }); }
     const updated = await client.query(`UPDATE exam_schedules SET status=$2,updated_at=now()
       WHERE id=$1 AND deleted_at IS NULL RETURNING id,period,unit_id,due_date,status`, [id, status]);
+    if (status === 'cancelled') {
+      await client.query('UPDATE exam_schedules SET deleted_at=now() WHERE id=$1', [id]);
+      await client.query(
+        "UPDATE notifications SET status='cancelled' WHERE idempotency_key LIKE 'schedule:' || $1::text || ':%' AND status='queued'",
+        [id],
+      );
+    }
     await writeAudit(client, req, 'update', 'exam_schedule', id, before.rows[0], updated.rows[0]);
     await client.query('COMMIT');
     res.json({ item: updated.rows[0] });
@@ -268,12 +286,31 @@ router.delete('/schedules/:id', asyncHandler(async (req, res, next) => {
     await client.query('BEGIN');
     const before = await client.query('SELECT id,status FROM exam_schedules WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id]);
     if (!before.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Jadwal tidak ditemukan.' }); }
-    const result = await client.query(`UPDATE exam_schedules SET status='cancelled',deleted_at=now(),updated_at=now()
-      WHERE id=$1 RETURNING id,status`, [id]);
-    await client.query("UPDATE notifications SET status='cancelled' WHERE idempotency_key LIKE 'schedule:' || $1::text || ':%' AND status='queued'", [id]);
-    await writeAudit(client, req, 'delete', 'exam_schedule', id, before.rows[0], result.rows[0]);
+    const checks = await client.query(
+      `SELECT count(*)::int AS total,
+         count(*) FILTER (WHERE status='draft')::int AS drafts,
+         count(*) FILTER (WHERE status='final')::int AS finals
+       FROM nutrition_checks WHERE schedule_id=$1`,
+      [id],
+    );
+    const { total, drafts, finals } = checks.rows[0];
+    if (total > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        message: 'Jadwal tidak dapat dihapus permanen karena memiliki '
+          + total + ' pemeriksaan (' + drafts + ' draft, ' + finals
+          + ' final). Ubah status menjadi Dibatalkan untuk mengarsipkannya dan mempertahankan histori.',
+      });
+    }
+    const notifications = await client.query(
+      "DELETE FROM notifications WHERE idempotency_key LIKE 'schedule:' || $1::text || ':%' AND status='queued'",
+      [id],
+    );
+    const result = await client.query('DELETE FROM exam_schedules WHERE id=$1 RETURNING id,status', [id]);
+    await writeAudit(client, req, 'delete', 'exam_schedule', id,
+      { ...before.rows[0], queued_reminders_removed: notifications.rowCount }, null);
     await client.query('COMMIT');
-    res.json({ ok: true });
+    res.json({ ok: true, id: result.rows[0].id });
   } catch (error) { await client.query('ROLLBACK'); next(error); }
   finally { client.release(); }
 }));
@@ -378,7 +415,13 @@ router.post('/checks/:id/attachments', express.raw({ type: ['image/jpeg','image/
     res.status(201).json({ item: result.rows[0] });
   } catch (error) {
     await client.query('ROLLBACK');
-    if (filePath) await unlink(filePath).catch(() => {});
+    if (filePath) {
+      const removed = await removeStoredFile(path.basename(filePath));
+      if (!removed) {
+        try { await enqueueStorageDeletion(req.app.locals.pool, path.basename(filePath)); }
+        catch (cleanupError) { console.error('Gagal mencatat file upload untuk cleanup:', cleanupError.code || 'unknown'); }
+      }
+    }
     next(error);
   } finally { client.release(); }
 }));
@@ -405,15 +448,22 @@ router.delete('/attachments/:id', asyncHandler(async (req, res, next) => {
   const client = await req.app.locals.pool.connect();
   try {
     await client.query('BEGIN');
-    const result = await client.query(`DELETE FROM attachments a USING nutrition_checks nc
-      WHERE a.nutrition_check_id=nc.id AND a.id=$1 AND nc.examiner_id=$2 AND nc.status='draft'
-      RETURNING a.storage_key,a.mime_type,a.size_bytes`, [id, req.user.id]);
+    const result = await client.query(`SELECT a.storage_key,a.mime_type,a.size_bytes FROM attachments a
+      JOIN nutrition_checks nc ON nc.id=a.nutrition_check_id
+      WHERE a.id=$1 AND nc.examiner_id=$2 AND nc.status='draft' FOR UPDATE OF a,nc`, [id, req.user.id]);
     if (!result.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Lampiran tidak ditemukan atau pemeriksaan sudah final.' }); }
+    await enqueueStorageDeletion(client, result.rows[0].storage_key);
+    await client.query('DELETE FROM attachments WHERE id=$1', [id]);
     await writeAudit(client, req, 'delete', 'attachment', id,
       { mime_type: result.rows[0].mime_type, size_bytes: result.rows[0].size_bytes }, null);
     await client.query('COMMIT');
-    const fileDeleted = await removeStoredFile(result.rows[0].storage_key);
-    res.json({ ok: true, file_deleted: fileDeleted, warning: fileDeleted ? null : 'Metadata terhapus dari database, tetapi berkas di folder penyimpanan belum berhasil dihapus.' });
+    let pending = 1;
+    try { await processPendingStorageDeletions(req.app.locals.pool, attachmentDir); }
+    catch (error) { console.error('Pemrosesan antrean penghapusan lampiran gagal:', error.code || 'unknown'); }
+    try { pending = await countPendingStorageDeletions(req.app.locals.pool, [result.rows[0].storage_key]); }
+    catch (error) { console.error('Status antrean penghapusan lampiran tidak dapat dibaca:', error.code || 'unknown'); }
+    res.json({ ok: true, file_deleted: pending === 0, cleanup_pending: pending > 0, pending_files: pending,
+      warning: pending ? 'Metadata terhapus; penghapusan berkas dijadwalkan untuk dicoba kembali.' : null });
   } catch (error) { await client.query('ROLLBACK'); next(error); }
   finally { client.release(); }
 }));
@@ -443,7 +493,7 @@ router.post('/checks', asyncHandler(async (req, res, next) => {
     await client.query('BEGIN');
     const participant = await client.query(`SELECT e.id FROM employees e JOIN exam_schedules es ON es.unit_id=e.unit_id
       WHERE e.id=$1 AND es.id=$2 AND e.status='active' AND e.deleted_at IS NULL
-        AND es.deleted_at IS NULL AND es.status IN ('scheduled','open')`, [employeeId, scheduleId]);
+        AND es.deleted_at IS NULL AND es.status IN ('scheduled','open') FOR UPDATE OF es`, [employeeId, scheduleId]);
     if (!participant.rowCount) { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Karyawan tidak aktif, tidak sesuai unit, atau jadwal tidak terbuka.' }); }
     const result = await client.query(`INSERT INTO nutrition_checks(employee_id,schedule_id,examiner_id,checked_at,notes)
       VALUES($1,$2,$3,COALESCE($4::date,CURRENT_DATE),$5) RETURNING id,employee_id,schedule_id,checked_at,status,notes`,
@@ -572,6 +622,7 @@ router.delete('/checks/:id', asyncHandler(async (req, res, next) => {
     }
     const attachments = await client.query('SELECT id,storage_key,mime_type,size_bytes FROM attachments WHERE nutrition_check_id=$1', [id]);
     for (const attachment of attachments.rows) {
+      await enqueueStorageDeletion(client, attachment.storage_key);
       await writeAudit(client, req, 'delete', 'attachment', attachment.id,
         { mime_type: attachment.mime_type, size_bytes: attachment.size_bytes }, { deleted_with_check: id });
     }
@@ -580,10 +631,13 @@ router.delete('/checks/:id', asyncHandler(async (req, res, next) => {
     await client.query('DELETE FROM nutrition_checks WHERE id=$1', [id]);
     await writeAudit(client, req, 'delete', 'nutrition_check', id, { status: owned.rows[0].status }, { status: 'deleted' });
     await client.query('COMMIT');
-    const cleanup = await Promise.all(attachments.rows.map((attachment) => removeStoredFile(attachment.storage_key)));
-    const failedFiles = cleanup.filter((fileDeleted) => !fileDeleted).length;
-    res.json({ ok: true, file_deleted: failedFiles === 0, failed_files: failedFiles,
-      warning: failedFiles ? `${failedFiles} berkas sudah terhapus dari database tetapi masih tertinggal di folder penyimpanan.` : null });
+    let pending = attachments.rowCount;
+    try { await processPendingStorageDeletions(req.app.locals.pool, attachmentDir); }
+    catch (error) { console.error('Pemrosesan antrean penghapusan lampiran gagal:', error.code || 'unknown'); }
+    try { pending = await countPendingStorageDeletions(req.app.locals.pool, attachments.rows.map((row) => row.storage_key)); }
+    catch (error) { console.error('Status antrean penghapusan lampiran tidak dapat dibaca:', error.code || 'unknown'); }
+    res.json({ ok: true, file_deleted: pending === 0, cleanup_pending: pending > 0, pending_files: pending,
+      warning: pending ? `${pending} berkas masuk antrean penghapusan ulang.` : null });
   } catch (error) { await client.query('ROLLBACK'); next(error); }
   finally { client.release(); }
 }));

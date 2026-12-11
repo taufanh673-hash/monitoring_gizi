@@ -10,6 +10,8 @@ const migrations = [
   { version: '003_calculation_completeness_metric', file: '003_calculation_completeness_metric.sql' },
   { version: '004_immutable_rule_versions', file: '004_immutable_rule_versions.sql' },
   { version: '005_core_query_indexes', file: '005_core_query_indexes.sql' },
+  { version: '006_storage_cleanup_jobs', file: '006_storage_cleanup_jobs.sql' },
+  { version: '007_storage_cleanup_jobs_security', file: '007_storage_cleanup_jobs_security.sql' },
 ];
 
 try {

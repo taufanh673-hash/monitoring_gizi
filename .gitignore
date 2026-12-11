@@ -11,3 +11,16 @@ coverage/
 
 *.dump
 *.backup
+
+supabase_before_repair.sql
+
+supabase_final_before_repair.sql
+
+# Database backups and test artifacts
+supabase_before_security_migration.sql
+supabase_*_before_*.sql
+test-results/
+playwright-report/
+playwright/.auth/
+
+# Database backups and test artifacts
