@@ -17,24 +17,50 @@ export function ExaminationPage({ user, onToast }) {
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [scheduleLoading, setScheduleLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const selectedSchedule = schedules.find((item) => String(item.id) === String(form.schedule_id));
-  const eligibleEmployees = useMemo(() => employees.filter((item) => !selectedSchedule || Number(item.unit_id) === Number(selectedSchedule.unit_id)), [employees, selectedSchedule]);
+  const eligibleEmployees = useMemo(() => employees.filter((item) => item.status === 'active'
+    && (!selectedSchedule || Number(item.unit_id) === Number(selectedSchedule.unit_id))), [employees, selectedSchedule]);
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
-    try {
-      const [queueData, employeeData, checkData] = await Promise.all([
-        api(`/api/petugas/examination-queue${periodFilter ? `?period=${encodeURIComponent(periodFilter)}` : ''}`),
-        api('/api/petugas/employees'),
-        api('/api/petugas/checks'),
-      ]);
-      const availableSchedules = queueData.schedules || [];
-      setSchedules(availableSchedules); setQueue(queueData.items || []); setEmployees(employeeData.items || []); setChecks(checkData.items || []);
-      if (availableSchedules[0]) setForm((prev) => prev.schedule_id ? prev : ({ ...prev, schedule_id: String(availableSchedules[0].id) }));
-    } catch (e) { setError(e.message); }
-    finally { setLoading(false); }
+    setScheduleLoading(true);
+    const scheduleRoute = periodFilter
+      ? `/api/petugas/schedules?period=${encodeURIComponent(periodFilter)}`
+      : '/api/petugas/schedules';
+    const results = await Promise.allSettled([
+      api(`/api/petugas/examination-queue${periodFilter ? `?period=${encodeURIComponent(periodFilter)}` : ''}`),
+      api(scheduleRoute),
+      api('/api/petugas/employees'),
+      api('/api/petugas/checks'),
+    ]);
+    const [queueResult, scheduleResult, employeeResult, checkResult] = results;
+    let availableSchedules = [];
+    if (queueResult.status === 'fulfilled') {
+      availableSchedules = queueResult.value.schedules || [];
+      setQueue(queueResult.value.items || []);
+    }
+    if (!availableSchedules.length && scheduleResult.status === 'fulfilled') {
+      // Jadwal tetap dapat dipilih walau endpoint daftar peserta gagal.
+      const fallbackSchedules = (scheduleResult.value.items || []).filter((item) => ['scheduled', 'open'].includes(item.status));
+      if (fallbackSchedules.length) {
+        availableSchedules = fallbackSchedules;
+        if (queueResult.status !== 'fulfilled') setQueue([]);
+      }
+    }
+    setSchedules(availableSchedules);
+    setEmployees(employeeResult.status === 'fulfilled' ? employeeResult.value.items || [] : []);
+    setChecks(checkResult.status === 'fulfilled' ? checkResult.value.items || [] : []);
+    setForm((prev) => {
+      if (prev.id || availableSchedules.some((item) => String(item.id) === String(prev.schedule_id))) return prev;
+      return { ...prev, schedule_id: availableSchedules[0] ? String(availableSchedules[0].id) : '', employee_id: '' };
+    });
+    const failedResult = [queueResult, scheduleResult, employeeResult, checkResult].find((item) => item.status === 'rejected');
+    if (failedResult) setError(failedResult.reason?.message || 'Sebagian data pemeriksaan gagal dimuat.');
+    setScheduleLoading(false);
+    setLoading(false);
   }, [periodFilter]);
   useEffect(() => { load(); }, [load]);
 
@@ -129,12 +155,12 @@ export function ExaminationPage({ user, onToast }) {
       <form onSubmit={saveDraft} className="exam-form">
         <Panel title="Identitas Pemeriksaan" subtitle="Pilih jadwal aktif dan karyawan dari unit terjadwal.">
           <div className="form-grid">
-            <label>Jadwal pemeriksaan<select disabled={Boolean(form.id)} value={form.schedule_id} onChange={(e) => setForm({ ...form, schedule_id: e.target.value, employee_id: '' })}><option value="">Pilih jadwal</option>{form.id && !schedules.some((item) => String(item.id) === String(form.schedule_id)) && <option value={form.schedule_id}>Jadwal tersimpan #{form.schedule_id}</option>}{schedules.map((schedule) => <option key={schedule.id} value={schedule.id}>{schedule.unit_name} · {String(schedule.period).slice(0,7)} · tenggat {dateText(schedule.due_date)}</option>)}</select></label>
+            <label>Jadwal pemeriksaan<select disabled={Boolean(form.id) || scheduleLoading} value={form.schedule_id} onChange={(e) => setForm({ ...form, schedule_id: e.target.value, employee_id: '' })}><option value="">{scheduleLoading ? 'Memuat jadwal…' : 'Pilih jadwal'}</option>{form.id && !schedules.some((item) => String(item.id) === String(form.schedule_id)) && <option value={form.schedule_id}>Jadwal tersimpan #{form.schedule_id}</option>}{schedules.map((schedule) => <option key={schedule.id} value={schedule.id}>{schedule.unit_name} · {String(schedule.period).slice(0,7)} · tenggat {dateText(schedule.due_date)}</option>)}</select></label>
             <label>Pilih karyawan<select disabled={Boolean(form.id)} value={form.employee_id} onChange={(e) => setForm({ ...form, employee_id: e.target.value })}><option value="">Pilih peserta</option>{eligibleEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name} · {employee.employee_no}</option>)}</select></label>
             <label>Tanggal pemeriksaan<input required type="date" value={form.checked_at} onChange={(e) => setForm({ ...form, checked_at: e.target.value })} /></label>
             <label>Petugas pemeriksa<input value={user?.name || ''} readOnly /></label>
           </div>
-          {schedules.length === 0 && <p className="empty-state">Belum ada jadwal aktif pada filter periode ini. Jadwal berstatus Terjadwal maupun Berjalan akan tersedia untuk pencatatan.</p>}
+          {schedules.length === 0 && !scheduleLoading && <p className="empty-state">Jadwal tidak ditemukan untuk periode ini. Periksa filter periode dan pastikan endpoint jadwal berhasil dimuat.</p>}
         </Panel>
         <Panel title="Pengukuran Antropometri" subtitle="Simpan draft untuk melengkapi data nanti. Validasi tinggi dan berat diterapkan saat finalisasi.">
           <div className="form-grid">

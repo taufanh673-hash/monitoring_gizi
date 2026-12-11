@@ -167,8 +167,8 @@ router.get('/schedules', asyncHandler(async (req, res, next) => {
     const period = monthDate(req.query.period);
     const { unit_id: unitId, status } = req.query;
     const result = await req.app.locals.pool.query(`
-      SELECT es.id, es.period, es.unit_id, u.code AS unit_code, u.name AS unit_name,
-        es.due_date, es.status, es.created_at,
+      SELECT es.id, es.period::text AS period, es.unit_id, u.code AS unit_code, u.name AS unit_name,
+        es.due_date::text AS due_date, es.status, es.created_at,
         COUNT(DISTINCT e.id) FILTER (WHERE e.status='active')::int AS participants,
         COUNT(DISTINCT nc.id) FILTER (WHERE nc.status='final')::int AS finalized,
         COUNT(DISTINCT n.id) FILTER (WHERE n.status IN ('queued','sent'))::int AS reminders
@@ -190,15 +190,15 @@ router.get('/examination-queue', asyncHandler(async (req, res, next) => {
   if (periodValue && !period) return res.status(400).json({ message: 'Periode pemeriksaan tidak valid.' });
   try {
     const [schedules, participants] = await Promise.all([
-      req.app.locals.pool.query(`SELECT es.id,es.period,es.unit_id,u.code AS unit_code,u.name AS unit_name,
-        es.due_date,es.status,COUNT(DISTINCT e.id)::int AS participants,
+      req.app.locals.pool.query(`SELECT es.id,es.period::text AS period,es.unit_id,u.code AS unit_code,u.name AS unit_name,
+        es.due_date::text AS due_date,es.status,COUNT(DISTINCT e.id)::int AS participants,
         COUNT(DISTINCT nc.id) FILTER(WHERE nc.status='final')::int AS finalized
         FROM exam_schedules es JOIN units u ON u.id=es.unit_id
         LEFT JOIN employees e ON e.unit_id=es.unit_id AND e.status='active' AND e.deleted_at IS NULL
         LEFT JOIN nutrition_checks nc ON nc.schedule_id=es.id AND nc.employee_id=e.id
         WHERE es.deleted_at IS NULL AND es.status IN ('scheduled','open') AND ($1::date IS NULL OR es.period=$1)
         GROUP BY es.id,u.code,u.name ORDER BY es.period,u.name`, [period]),
-      req.app.locals.pool.query(`SELECT es.id AS schedule_id,es.period,es.unit_id,es.due_date,es.status AS schedule_status,
+      req.app.locals.pool.query(`SELECT es.id AS schedule_id,es.period::text AS period,es.unit_id,es.due_date::text AS due_date,es.status AS schedule_status,
         u.name AS unit_name,e.id AS employee_id,e.employee_no,e.name AS employee_name,
         nc.id AS check_id,nc.status AS check_status,nc.checked_at,nc.examiner_id,
         examiner.display_name AS examiner_name

@@ -70,8 +70,18 @@ test('Petugas melihat peserta setelah membuat jadwal dan status draft tersinkron
   await scheduleForm.getByRole('button', { name: 'Simpan Jadwal' }).click();
   await expect(page.getByText('Jadwal pemeriksaan berhasil dibuat.')).toBeVisible();
 
+  await page.route('**/api/petugas/examination-queue*', (route) => route.fulfill({
+    status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Gangguan antrean simulasi.' }),
+  }));
   await page.getByRole('button', { name: 'Pemeriksaan Gizi', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Pemeriksaan Gizi', exact: true })).toBeVisible();
+  const scheduleSelect = page.getByLabel('Jadwal pemeriksaan');
+  await expect(scheduleSelect.locator('option').filter({ hasText: `E2E Dummy ${suffix} · ${period}` })).toHaveCount(1);
+  await expect(scheduleSelect).toHaveValue(/\d+/);
+  await expect(page.getByRole('alert')).toContainText('Gangguan antrean simulasi.');
+  await page.unroute('**/api/petugas/examination-queue*');
+  await page.getByRole('button', { name: 'Jadwal Pemeriksaan', exact: true }).click();
+  await page.getByRole('button', { name: 'Pemeriksaan Gizi', exact: true }).click();
   await page.getByLabel('Filter periode jadwal').fill(period);
   const employeeName = accounts.users.EMPLOYEE.displayName.replace('EMPLOYEE E2E ', 'E2E Employee ');
   const queuePanel = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Daftar Peserta Pemeriksaan' }) });
