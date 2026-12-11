@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 const accounts = JSON.parse(process.env.E2E_ACCOUNTS || '{}');
 
@@ -28,8 +29,58 @@ for (const journey of journeys) {
     for (const label of journey.visible) await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible();
     for (const label of journey.hidden) await expect(page.getByRole('button', { name: label, exact: true })).toHaveCount(0);
 
+    const exportButton = journey.key === 'EMPLOYEE' ? 'Unduh laporan' : 'Ekspor';
+    const exportFormat = journey.key === 'EMPLOYEE' ? 'zip' : journey.key === 'ADMIN' ? 'csv' : 'pdf';
+    await page.getByRole('button', { name: exportButton, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: /Atur/ });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('Format file').selectOption(exportFormat);
+    const downloadPromise = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Unduh', exact: true }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename().toLowerCase()).toMatch(new RegExp(`\\.${exportFormat}$`));
+    const file = await readFile(await download.path());
+    if (exportFormat === 'csv') expect(file.subarray(0, 3).toString('hex')).toBe('efbbbf');
+    if (exportFormat === 'pdf') expect(file.subarray(0, 8).toString('ascii')).toBe('%PDF-1.4');
+    if (exportFormat === 'zip') expect(file.readUInt32LE(0)).toBe(0x04034b50);
+
     await page.getByRole('button', { name: new RegExp(`Menu profil .*${journey.role}`) }).click();
     await page.getByRole('menuitem', { name: 'Keluar' }).click();
     await expect(page.getByRole('heading', { name: 'Selamat Datang' })).toBeVisible();
   });
 }
+
+test('Petugas melihat peserta setelah membuat jadwal dan status draft tersinkron', async ({ page }) => {
+  const account = accounts.users.EXAMINER;
+  await page.goto('/');
+  await page.getByLabel('Username / Email').fill(account.email);
+  await page.getByRole('textbox', { name: 'Kata Sandi' }).fill(accounts.password);
+  await page.getByRole('button', { name: 'Masuk' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard Operasional', exact: true })).toBeVisible();
+
+  const periodDate = new Date(); periodDate.setMonth(periodDate.getMonth() + 1);
+  const period = `${periodDate.getFullYear()}-${String(periodDate.getMonth() + 1).padStart(2, '0')}`;
+  const suffix = account.email.match(/e2e-examiner-(.+)@/)[1];
+  await page.getByRole('button', { name: 'Jadwal Pemeriksaan', exact: true }).click();
+  await page.getByRole('button', { name: 'Buat Jadwal' }).click();
+  const scheduleForm = page.locator('form.crud-modal');
+  await scheduleForm.getByLabel('Periode').fill(period);
+  await scheduleForm.getByLabel('Unit Kerja').selectOption({ label: `E2E Dummy ${suffix}` });
+  await scheduleForm.getByLabel('Tanggal Tenggat').fill(`${period}-28`);
+  await scheduleForm.getByRole('button', { name: 'Simpan Jadwal' }).click();
+  await expect(page.getByText('Jadwal pemeriksaan berhasil dibuat.')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Pemeriksaan Gizi', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Pemeriksaan Gizi', exact: true })).toBeVisible();
+  await page.getByLabel('Filter periode jadwal').fill(period);
+  const employeeName = accounts.users.EMPLOYEE.displayName.replace('EMPLOYEE E2E ', 'E2E Employee ');
+  const queuePanel = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Daftar Peserta Pemeriksaan' }) });
+  const participant = queuePanel.locator('.saved-check-row').filter({ hasText: employeeName });
+  await expect(participant).toContainText('Belum Diperiksa');
+  await participant.getByRole('button', { name: 'Mulai' }).click();
+  await expect(page.getByLabel('Pilih karyawan')).toHaveValue(/\d+/);
+  await page.getByRole('button', { name: 'Simpan Draft' }).click();
+  await expect(page.getByText('Draft pemeriksaan tersimpan.')).toBeVisible();
+  await expect(participant).toContainText('Draft');
+  await expect(participant.getByRole('button', { name: 'Buka Draft' })).toBeVisible();
+});

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../../components/Icon.jsx';
 import { Heading, Btn, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
-import { api } from '../../api.js';
+import { api, apiFile } from '../../api.js';
 import { exportReport } from '../../utils/exportReport.js';
+import { ExportDialog } from '../../components/ExportDialog.jsx';
 
 const formatDate = (value) => value ? new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(new Date(value)) : '—';
 const ageFrom = (value) => {
@@ -16,12 +17,20 @@ const metricValue = (history, code) => Number(history?.calculations?.[code]?.val
 export function DirectoryPage({ onToast }) {
   const [query, setQuery] = useState('');
   const [employees, setEmployees] = useState([]);
+  const [units, setUnits] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [profile, setProfile] = useState(null);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [exportFormat, setExportFormat] = useState('csv');
+  const [filterUnit, setFilterUnit] = useState('');
+  const [filterFrom, setFilterFrom] = useState('');
+  const [filterTo, setFilterTo] = useState('');
+  const [reportYear, setReportYear] = useState(String(new Date().getFullYear()));
+  const [fromYear, setFromYear] = useState(String(new Date().getFullYear() - 4));
+  const [toYear, setToYear] = useState(String(new Date().getFullYear()));
+
+  useEffect(() => { api('/api/petugas/units').then((result) => setUnits(result.items || [])).catch((e) => setError(e.message)); }, []);
 
   useEffect(() => {
     let active = true; setLoading(true); setError('');
@@ -46,20 +55,16 @@ export function DirectoryPage({ onToast }) {
 
   const latest = history[0];
   const chartHistory = useMemo(() => history.slice(0, 8).reverse(), [history]);
-  const exportHistory = async () => {
-    if (!profile) return;
-    const printWindow = exportFormat === 'pdf' ? window.open('', '_blank') : null;
-    if (exportFormat === 'pdf' && !printWindow) { setError('Popup laporan diblokir. Izinkan popup untuk membuka dialog cetak/PDF.'); return; }
-    try {
-      const headers = ['Tanggal','Status','Berat (kg)','BMI','Rasio pinggang/tinggi','Versi aturan','Catatan'];
-      const rows = history.map((item) => [
-        formatDate(item.checked_at), item.status, metricValue(item,'weight_kg'), item.calculations?.bmi?.value ?? '',
-        item.calculations?.waist_height_ratio?.value ?? '', item.rule_code && item.version ? `${item.rule_code} v${item.version}` : '', item.notes,
-      ]);
-      await exportReport({ format: exportFormat, filename: `riwayat-${profile.employee_no}`, title: `Riwayat Pemeriksaan ${profile.name}`, headers, rows, printWindow,
-        beforeExport: (format) => api('/api/petugas/exports', { method: 'POST', body: JSON.stringify({ report: 'employee_history', format, filters: { employee_id: profile.id }, row_count: rows.length }) }) });
-    } catch (e) { setError(e.message); return; }
-    onToast(exportFormat === 'pdf' ? 'Dialog cetak laporan dibuka.' : 'Riwayat pemeriksaan diekspor.');
+  const exportSelected = async ({ report, format, sections }) => {
+    if (filterFrom && filterTo && filterFrom > filterTo) throw new Error('Tanggal mulai harus sebelum atau sama dengan tanggal akhir.');
+    const filters = report === 'nutrition_checks' ? { unit_id: filterUnit || null, from: filterFrom || null, to: filterTo || null }
+      : report === 'employee_trend_monthly' ? { employee_id: profile?.id, year: reportYear }
+        : report === 'employee_trend_yearly' ? { employee_id: profile?.id, from_year: fromYear, to_year: toYear }
+          : report === 'employee_full' ? { employee_id: profile?.id, from: filterFrom || null, to: filterTo || null, sections }
+            : { employee_id: profile?.id, from: filterFrom || null, to: filterTo || null };
+    await exportReport({ format, filename: `${report}-${profile?.employee_no || 'filtered'}`,
+      beforeExport: (requestedFormat) => apiFile('/api/reports/export', { method: 'POST', body: JSON.stringify({ report, format: requestedFormat, filters }) }) });
+    onToast('File laporan berhasil diunduh.');
   };
   const trendPath = (values) => {
     const points = values.map((value, index) => ({ value, index })).filter((point) => Number.isFinite(point.value));
@@ -74,12 +79,24 @@ export function DirectoryPage({ onToast }) {
   };
 
   return <>
-    <Heading eyebrow="DIREKTORI PESERTA" title="Direktori & Riwayat Karyawan"
+      <Heading eyebrow="DIREKTORI PESERTA" title="Direktori & Riwayat Karyawan"
       description="Cari profil karyawan, tinjau pengukuran dan snapshot kalkulasi dari pemeriksaan tersimpan."
-      action={<div className="heading-actions"><select aria-label="Format ekspor" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}><option value="csv">CSV</option><option value="xls">Excel</option><option value="pdf">Cetak / PDF</option></select><Btn kind="outline" onClick={exportHistory} disabled={!profile}><Icon name="download" size={17} /> Ekspor riwayat</Btn></div>} />
+      action={<ExportDialog label="Unduh laporan" title="Atur laporan pemeriksaan" report="employee_history" reports={[
+        { value: 'employee_history', label: 'Histori individu', description: 'Histori pemeriksaan pada rentang tanggal yang dipilih.' },
+        { value: 'employee_trend_monthly', label: 'Tren bulanan individu', description: 'Rata-rata bulanan dan grafik tren dari hasil tersimpan.' },
+        { value: 'employee_trend_yearly', label: 'Tren tahunan individu', description: 'Rata-rata tahunan, perubahan, moving average, slope, dan flag anomali yang tersimpan.' },
+        { value: 'employee_full', label: 'Laporan individu lengkap', description: 'ZIP dapat memuat identitas, histori, hasil kalkulasi, tren, dan tindak lanjut yang diizinkan.', sections: [
+          { value: 'identity', label: 'Identitas karyawan' }, { value: 'history', label: 'Histori pemeriksaan' }, { value: 'measurements', label: 'Pengukuran' },
+          { value: 'calculations', label: 'Hasil kalkulasi' }, { value: 'monthly_trend', label: 'Tren bulanan' }, { value: 'yearly_trend', label: 'Tren tahunan' },
+          { value: 'followups', label: 'Tindak lanjut' },
+        ] },
+        { value: 'nutrition_checks', label: 'Pemeriksaan beberapa karyawan', description: 'Hasil pemeriksaan milik akun Petugas, dibatasi unit kerja dan rentang tanggal.' },
+      ]} formats={['csv','pdf','zip']} summary="Filter unit dan rentang tanggal tampil di halaman. Laporan individu memerlukan karyawan yang dipilih; laporan beberapa karyawan memakai unit/tanggal." disabled={!profile} onExport={exportSelected} />} />
     {error && <div className="alert" role="alert">{error}</div>}
     <Panel title="Cari Karyawan" subtitle="Data aktif dari direktori karyawan.">
       <label className="search-box directory-search"><Icon name="search" /><input className="search wide-search" placeholder="Cari nama, nomor karyawan, atau unit…" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+      <div className="filter-row"><label>Unit kerja untuk laporan banyak karyawan<select value={filterUnit} onChange={(event) => setFilterUnit(event.target.value)}><option value="">Semua unit yang boleh diakses</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label><label>Dari tanggal<input type="date" value={filterFrom} onChange={(event) => setFilterFrom(event.target.value)} /></label><label>Sampai tanggal<input type="date" value={filterTo} onChange={(event) => setFilterTo(event.target.value)} /></label></div>
+      <div className="filter-row"><label>Tahun tren bulanan<input type="number" min="1900" max="2100" value={reportYear} onChange={(event) => setReportYear(event.target.value)} /></label><label>Tahun awal tren tahunan<input type="number" min="1900" max="2100" value={fromYear} onChange={(event) => setFromYear(event.target.value)} /></label><label>Tahun akhir tren tahunan<input type="number" min="1900" max="2100" value={toYear} onChange={(event) => setToYear(event.target.value)} /></label></div>
       <div className="employee-list">
         {employees.map((employee) => <button className={`employee-row ${String(selectedId) === String(employee.id) ? 'selected' : ''}`} onClick={() => setSelectedId(employee.id)} key={employee.id}>
           <span className="avatar">{employee.name.slice(0,1)}</span>

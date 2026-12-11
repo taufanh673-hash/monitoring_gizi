@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, jsonBody } from '../../api.js';
+import { api, apiFile, jsonBody } from '../../api.js';
 import { Icon } from '../../components/Icon.jsx';
-import { Heading, Btn, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
+import { Heading, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
 import { exportReport } from '../../utils/exportReport.js';
+import { ExportDialog } from '../../components/ExportDialog.jsx';
 
 const PAGE_SIZE = 20;
 const dateLabel = (value) => {
@@ -19,7 +20,6 @@ export function AuditPage({ onToast }) {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [exportFormat, setExportFormat] = useState('csv');
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -35,34 +35,18 @@ export function AuditPage({ onToast }) {
   useEffect(() => { load(); }, [load]);
 
   const actionOptions = useMemo(() => [...new Set(rows.map((row) => row.action).filter(Boolean))], [rows]);
-  const exportCsv = async () => {
-    const printWindow = exportFormat === 'pdf' ? window.open('', '_blank') : null;
-    if (exportFormat === 'pdf' && !printWindow) { setError('Popup laporan diblokir. Izinkan popup untuk membuka dialog cetak/PDF.'); return; }
-    let exportRows = [];
+  const exportCsv = async ({ format }) => {
     try {
-      const params = new URLSearchParams({ page: '1', limit: '100' });
-      if (query.trim()) params.set('q', query.trim());
-      if (action) params.set('action', action);
-      const first = await api(`/api/master/audit?${params}`);
-      exportRows = [...(first.items || [])];
-      const pageCount = Math.min(100, Math.ceil((first.total || 0) / 100));
-      for (let pageIndex = 2; pageIndex <= pageCount; pageIndex += 1) {
-        params.set('page', String(pageIndex));
-        const result = await api(`/api/master/audit?${params}`);
-        exportRows.push(...(result.items || []));
-      }
-      const headers = ['Waktu', 'Pelaku', 'Aksi', 'Entitas', 'ID entitas', 'IP'];
-      const data = exportRows.map((row) => [dateLabel(row.occurred_at), row.actor, row.action, row.entity_type, row.entity_id, row.ip]);
-      await exportReport({ format: exportFormat, filename: 'log-audit', title: 'Log Audit Sistem', headers, rows: data, printWindow,
-        beforeExport: (format) => api('/api/master/exports', { method: 'POST', body: jsonBody({ report: 'audit_log', format, filters: { query, action }, row_count: data.length }) }) });
+      await exportReport({ format, filename: 'log-audit',
+        beforeExport: (requestedFormat) => apiFile('/api/reports/export', { method: 'POST', body: jsonBody({ report: 'audit_log', format: requestedFormat, filters: { query, action } }) }) });
     }
-    catch (e) { printWindow?.close(); setError(e.message); return; }
-    onToast(exportFormat === 'pdf' ? 'Dialog cetak laporan dibuka.' : 'Laporan audit berhasil diekspor dan tercatat.');
+    catch (e) { setError(e.message); throw e; }
+    onToast('File laporan audit berhasil diunduh dan tercatat.');
   };
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   return <>
-    <Heading eyebrow="KEAMANAN & KEPATUHAN" title="Log Audit Sistem" description="Telusuri aktivitas sistem. Data payload pemeriksaan tidak ditampilkan pada role Admin." action={<div className="heading-actions"><select aria-label="Format ekspor" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}><option value="csv">CSV</option><option value="xls">Excel</option><option value="pdf">Cetak / PDF</option></select><Btn kind="outline" onClick={exportCsv} disabled={!rows.length}><Icon name="download" size={17} /> Ekspor</Btn></div>} />
+    <Heading eyebrow="KEAMANAN & KEPATUHAN" title="Log Audit Sistem" description="Telusuri aktivitas sistem. Data payload pemeriksaan tidak ditampilkan pada role Admin." action={<ExportDialog label="Ekspor" title="Atur ekspor log audit" report="audit_log" formats={['csv','pdf']} summary="Log berisi metadata aktivitas saja; payload kesehatan tidak dimasukkan." disabled={loading} onExport={exportCsv} />} />
     {error && <div className="alert" role="alert">{error}</div>}
     <div className="audit-banner"><span className="audit-lock"><Icon name="shield" size={17} /></span><div><b>Jejak audit bersifat permanen</b><p>Log menampilkan metadata kejadian untuk menjaga pemisahan akses terhadap data kesehatan individu.</p></div><Pill tone="green">APPEND-ONLY</Pill></div>
     <Metric label="Aktivitas tercatat" value={total} delta="Sesuai filter saat ini" icon="audit" />

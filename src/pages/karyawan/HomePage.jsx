@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '../../api.js';
+import { api, apiFile } from '../../api.js';
 import { Heading, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
+import { exportReport } from '../../utils/exportReport.js';
+import { ExportDialog } from '../../components/ExportDialog.jsx';
 
 const numberText = (value, digits = 1) => value === null || value === undefined || !Number.isFinite(Number(value))
   ? '—'
@@ -18,10 +20,14 @@ function trendPath(rows, accessor) {
 }
 
 export function EmployeeHome({ user }) {
+  const [reportYear, setReportYear] = useState(String(new Date().getFullYear()));
+  const [fromYear, setFromYear] = useState(String(new Date().getFullYear() - 4));
+  const [toYear, setToYear] = useState(String(new Date().getFullYear()));
   const [range, setRange] = useState(6);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [exportSuccess, setExportSuccess] = useState('');
   useEffect(() => {
     let active = true;
     api('/api/employee/me/history')
@@ -38,9 +44,29 @@ export function EmployeeHome({ user }) {
     return [...history].filter((row) => new Date(row.checked_at) >= cutoff).reverse();
   }, [history, range]);
   const nextSchedule = data?.next_schedule;
+  const exportHistory = async ({ report, format, filters: selectedFilters, sections }) => {
+    const filters = report === 'employee_trend_monthly' ? { year: selectedFilters.year }
+      : report === 'employee_trend_yearly' ? { from_year: selectedFilters.from_year, to_year: selectedFilters.to_year }
+        : report === 'employee_full' ? { sections } : {};
+    await exportReport({ format, filename: 'NutriCare_Laporan_Pribadi', beforeExport: (requestedFormat) => apiFile('/api/reports/export', {
+      method: 'POST', body: JSON.stringify({ report, format: requestedFormat, filters }),
+    }) });
+  };
 
   return <>
-    <Heading eyebrow="RUANG PRIBADI" title="Beranda & Riwayat Gizi Saya" description="Ringkasan pemeriksaan dan jadwal pribadi Anda." action={<Pill tone="green">Data pribadi</Pill>} />
+    <Heading eyebrow="RUANG PRIBADI" title="Beranda & Riwayat Gizi Saya" description="Ringkasan pemeriksaan dan jadwal pribadi Anda." action={<div className="heading-actions"><ExportDialog label="Unduh laporan" title="Atur laporan pribadi" report="employee_full" formats={['csv','pdf','zip']} disabled={!data?.employee} summary="Data hanya untuk akun Anda. Tren memakai rata-rata hasil tersimpan; nilai kosong tetap kosong." reports={[
+      { value: 'employee_full', label: 'Laporan individu lengkap', description: 'ZIP berisi dataset terpisah sesuai bagian yang dipilih.', sections: [
+        { value: 'identity', label: 'Identitas karyawan' }, { value: 'history', label: 'Histori pemeriksaan' }, { value: 'measurements', label: 'Pengukuran' },
+        { value: 'calculations', label: 'Hasil kalkulasi' }, { value: 'monthly_trend', label: 'Tren bulanan' }, { value: 'yearly_trend', label: 'Tren tahunan' },
+      ] },
+      { value: 'employee_history', label: 'Histori pemeriksaan' },
+      { value: 'employee_trend_monthly', label: 'Monitoring tren bulanan', filterFields: [{ key: 'year', label: 'Tahun', type: 'number', min: 1900, max: 2100, value: reportYear, onChange: setReportYear }] },
+      { value: 'employee_trend_yearly', label: 'Monitoring tren tahunan', filterFields: [
+        { key: 'from_year', label: 'Tahun awal', type: 'number', min: 1900, max: 2100, value: fromYear, onChange: setFromYear },
+        { key: 'to_year', label: 'Tahun akhir', type: 'number', min: 1900, max: 2100, value: toYear, onChange: setToYear },
+      ] },
+    ]} onExport={exportHistory} onSuccess={() => setExportSuccess('Laporan pribadi berhasil diunduh.')} /><Pill tone="green">Data pribadi</Pill></div>} />
+    {exportSuccess && <div className="notice" role="status">{exportSuccess}</div>}
     {error && <div className="alert" role="alert">{error}</div>}
     <div className="employee-welcome"><div><span className="eyebrow">SELAMAT DATANG</span><h2>{data?.employee?.name || user?.name || 'Karyawan'}</h2><p>{data?.employee ? `${data.employee.employee_no} · ${data.employee.unit_name}` : 'Informasi karyawan dimuat dari akun Anda.'}</p></div><span className="avatar large">{(data?.employee?.name || user?.name || 'K').slice(0, 1).toUpperCase()}</span></div>
     <div className="metric-grid">

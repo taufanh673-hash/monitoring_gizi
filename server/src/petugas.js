@@ -42,24 +42,6 @@ router.use((req, res, next) => {
   }).catch(() => {}).finally(() => res.status(403).json({ message: 'Akses khusus Petugas Gizi diperlukan.' }));
 });
 
-router.post('/exports', asyncHandler(async (req, res, next) => {
-  const report = String(req.body.report || '').trim();
-  const format = String(req.body.format || '').toLowerCase();
-  const rowCount = Number(req.body.row_count);
-  if (!['nutrition_aggregate','follow_up_queue','employee_history'].includes(report)
-      || !['csv','xls','xlsx','pdf'].includes(format)
-      || !Number.isFinite(rowCount) || rowCount < 0 || rowCount > 10000)
-    return res.status(400).json({ message: 'Jenis laporan dan format ekspor yang valid wajib diisi.' });
-  try {
-    await req.app.locals.audit(req, 'export', 'report', report, null, {
-      format,
-      filters: req.body.filters && typeof req.body.filters === 'object' ? req.body.filters : {},
-      row_count: Math.floor(rowCount),
-    });
-    res.status(202).json({ ok: true });
-  } catch (error) { next(error); }
-}));
-
 router.get('/dashboard', asyncHandler(async (req, res, next) => {
   try {
     const granularity = req.query.granularity === 'year' ? 'year' : 'month';
@@ -199,6 +181,40 @@ router.get('/schedules', asyncHandler(async (req, res, next) => {
         AND ($2::bigint IS NULL OR es.unit_id=$2) AND ($3::text IS NULL OR es.status=$3)
       GROUP BY es.id,u.code,u.name ORDER BY es.period DESC,u.name`, [period, unitId || null, status || null]);
     res.json({ items: result.rows });
+  } catch (error) { next(error); }
+}));
+
+router.get('/examination-queue', asyncHandler(async (req, res, next) => {
+  const periodValue = String(req.query.period || '').trim();
+  const period = periodValue ? monthDate(periodValue) : null;
+  if (periodValue && !period) return res.status(400).json({ message: 'Periode pemeriksaan tidak valid.' });
+  try {
+    const [schedules, participants] = await Promise.all([
+      req.app.locals.pool.query(`SELECT es.id,es.period,es.unit_id,u.code AS unit_code,u.name AS unit_name,
+        es.due_date,es.status,COUNT(DISTINCT e.id)::int AS participants,
+        COUNT(DISTINCT nc.id) FILTER(WHERE nc.status='final')::int AS finalized
+        FROM exam_schedules es JOIN units u ON u.id=es.unit_id
+        LEFT JOIN employees e ON e.unit_id=es.unit_id AND e.status='active' AND e.deleted_at IS NULL
+        LEFT JOIN nutrition_checks nc ON nc.schedule_id=es.id AND nc.employee_id=e.id
+        WHERE es.deleted_at IS NULL AND es.status IN ('scheduled','open') AND ($1::date IS NULL OR es.period=$1)
+        GROUP BY es.id,u.code,u.name ORDER BY es.period,u.name`, [period]),
+      req.app.locals.pool.query(`SELECT es.id AS schedule_id,es.period,es.unit_id,es.due_date,es.status AS schedule_status,
+        u.name AS unit_name,e.id AS employee_id,e.employee_no,e.name AS employee_name,
+        nc.id AS check_id,nc.status AS check_status,nc.checked_at,nc.examiner_id,
+        examiner.display_name AS examiner_name
+        FROM exam_schedules es JOIN units u ON u.id=es.unit_id
+        JOIN employees e ON e.unit_id=es.unit_id AND e.status='active' AND e.deleted_at IS NULL
+        LEFT JOIN nutrition_checks nc ON nc.schedule_id=es.id AND nc.employee_id=e.id
+        LEFT JOIN users examiner ON examiner.id=nc.examiner_id
+        WHERE es.deleted_at IS NULL AND es.status IN ('scheduled','open') AND ($1::date IS NULL OR es.period=$1)
+        ORDER BY es.period,u.name,e.name`, [period]),
+    ]);
+    res.json({ schedules: schedules.rows, items: participants.rows.map((row) => ({
+      ...row,
+      participant_status: row.check_status === 'final' ? 'final' : row.check_status === 'draft' ? 'draft' : 'pending',
+      can_start: row.check_id == null,
+      can_resume: row.check_status === 'draft' && String(row.examiner_id) === String(req.user.id),
+    })) });
   } catch (error) { next(error); }
 }));
 

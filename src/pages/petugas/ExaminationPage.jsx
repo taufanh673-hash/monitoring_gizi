@@ -9,6 +9,8 @@ const dateText = (value) => value ? new Intl.DateTimeFormat('id-ID', { dateStyle
 export function ExaminationPage({ user, onToast }) {
   const [form, setForm] = useState(initialForm);
   const [schedules, setSchedules] = useState([]);
+  const [queue, setQueue] = useState([]);
+  const [periodFilter, setPeriodFilter] = useState('');
   const [employees, setEmployees] = useState([]);
   const [checks, setChecks] = useState([]);
   const [lastCheck, setLastCheck] = useState(null);
@@ -23,18 +25,17 @@ export function ExaminationPage({ user, onToast }) {
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const period = new Date().toISOString().slice(0, 7);
-      const [scheduleData, employeeData, checkData] = await Promise.all([
-        api(`/api/petugas/schedules?period=${period}&status=open`),
+      const [queueData, employeeData, checkData] = await Promise.all([
+        api(`/api/petugas/examination-queue${periodFilter ? `?period=${encodeURIComponent(periodFilter)}` : ''}`),
         api('/api/petugas/employees'),
         api('/api/petugas/checks'),
       ]);
-      const openSchedules = scheduleData.items || [];
-      setSchedules(openSchedules); setEmployees(employeeData.items || []); setChecks(checkData.items || []);
-      if (openSchedules[0]) setForm((prev) => prev.schedule_id ? prev : ({ ...prev, schedule_id: String(openSchedules[0].id) }));
+      const availableSchedules = queueData.schedules || [];
+      setSchedules(availableSchedules); setQueue(queueData.items || []); setEmployees(employeeData.items || []); setChecks(checkData.items || []);
+      if (availableSchedules[0]) setForm((prev) => prev.schedule_id ? prev : ({ ...prev, schedule_id: String(availableSchedules[0].id) }));
     } catch (e) { setError(e.message); }
     finally { setLoading(false); }
-  }, []);
+  }, [periodFilter]);
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
@@ -48,6 +49,11 @@ export function ExaminationPage({ user, onToast }) {
 
   const setMeasurement = (key, value) => setForm((prev) => ({ ...prev, measurements: { ...prev.measurements, [key]: value } }));
   const reset = () => { setAttachments([]); setForm({ ...initialForm(), schedule_id: schedules[0]?.id ? String(schedules[0].id) : '' }); };
+  const startParticipant = (participant) => {
+    setAttachments([]); setError('');
+    setForm({ ...initialForm(), schedule_id: String(participant.schedule_id), employee_id: String(participant.employee_id) });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
   const editDraft = async (id) => {
     setError('');
     try {
@@ -128,7 +134,7 @@ export function ExaminationPage({ user, onToast }) {
             <label>Tanggal pemeriksaan<input required type="date" value={form.checked_at} onChange={(e) => setForm({ ...form, checked_at: e.target.value })} /></label>
             <label>Petugas pemeriksa<input value={user?.name || ''} readOnly /></label>
           </div>
-          {schedules.length === 0 && <p className="empty-state">Belum ada jadwal berstatus berjalan. Buat jadwal dan ubah statusnya menjadi “Berjalan” sebelum mencatat pemeriksaan.</p>}
+          {schedules.length === 0 && <p className="empty-state">Belum ada jadwal aktif pada filter periode ini. Jadwal berstatus Terjadwal maupun Berjalan akan tersedia untuk pencatatan.</p>}
         </Panel>
         <Panel title="Pengukuran Antropometri" subtitle="Simpan draft untuk melengkapi data nanti. Validasi tinggi dan berat diterapkan saat finalisasi.">
           <div className="form-grid">
@@ -157,6 +163,23 @@ export function ExaminationPage({ user, onToast }) {
         </Panel>
       </form>
       <aside className="side-info">
+        <Panel title="Daftar Peserta Pemeriksaan" subtitle="Peserta berasal dari karyawan aktif pada unit dan jadwal yang dipilih.">
+          <div className="filter-row compact-filter">
+            <label>Periode jadwal<input type="month" aria-label="Filter periode jadwal" value={periodFilter} onChange={(event) => setPeriodFilter(event.target.value)} /></label>
+            <button type="button" className="btn outline" onClick={() => setPeriodFilter('')}>Semua periode</button>
+          </div>
+          {queue.length > 0 ? <div className="saved-checks">{queue.map((participant) => {
+            const status = participant.participant_status === 'final' ? ['Final', 'green']
+              : participant.participant_status === 'draft' ? ['Draft', 'amber'] : ['Belum Diperiksa', 'muted'];
+            return <div className="saved-check-row" key={`${participant.schedule_id}-${participant.employee_id}`}>
+              <div className="saved-check-open"><b>{participant.employee_name}</b><small>{participant.employee_no} · {participant.unit_name} · {String(participant.period).slice(0, 7)}</small></div>
+              <Pill tone={status[1]}>{status[0]}</Pill>
+              {participant.can_start && <button type="button" className="btn outline" onClick={() => startParticipant(participant)}>Mulai</button>}
+              {participant.can_resume && <button type="button" className="btn outline" onClick={() => editDraft(participant.check_id)}>Buka Draft</button>}
+            </div>;
+          })}</div> : !loading && !error ? <p className="empty-state">Belum ada peserta aktif pada periode ini. Jadwal tanpa karyawan tetap tercantum di pilihan jadwal, tetapi tidak memiliki baris peserta.</p> : null}
+          {loading && <p className="empty-state">Memuat daftar peserta…</p>}
+        </Panel>
         <Panel title="Ringkasan Peserta" subtitle={form.employee_id ? 'Profil dari direktori karyawan' : 'Pilih peserta untuk menampilkan ringkasan'}>
           {form.employee_id && <div className="profile-mini"><span className="avatar large">{eligibleEmployees.find((e) => String(e.id) === String(form.employee_id))?.name.slice(0,1) || 'K'}</span><div><b>{eligibleEmployees.find((e) => String(e.id) === String(form.employee_id))?.name}</b><small>{eligibleEmployees.find((e) => String(e.id) === String(form.employee_id))?.employee_no}</small><small>{eligibleEmployees.find((e) => String(e.id) === String(form.employee_id))?.unit_name}</small></div></div>}
           <div className="info-row"><span>Pemeriksaan terakhir</span><b>{lastCheck ? dateText(lastCheck.checked_at) : '—'}</b></div>

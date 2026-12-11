@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, jsonBody } from '../../api.js';
-import { Heading, Btn, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
+import { api, apiFile, jsonBody } from '../../api.js';
+import { Heading, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
 import { Icon } from '../../components/Icon.jsx';
 import { exportReport } from '../../utils/exportReport.js';
+import { ExportDialog } from '../../components/ExportDialog.jsx';
 
 const numberText = (value, digits = 1) => value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : new Intl.NumberFormat('id-ID', { maximumFractionDigits: digits }).format(Number(value));
 const percentage = (part, whole) => Number(whole) ? `${numberText((Number(part || 0) / Number(whole)) * 100)}%` : '—';
@@ -14,7 +15,6 @@ export function AdminDashboard({ onNavigate, onToast }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [exportFormat, setExportFormat] = useState('csv');
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -33,21 +33,21 @@ export function AdminDashboard({ onNavigate, onToast }) {
   }, []);
 
   const summary = data?.summary || {};
-  const exportData = async () => {
+  const exportData = async ({ format }) => {
     if (!data) return;
     const headers = ['Unit Kerja', 'Karyawan Terjadwal', 'Pemeriksaan Final', 'Cakupan', 'Rata-rata BMI', 'Risiko Tinggi'];
     const rows = (data.units || []).map((unit) => [unit.unit_name, unit.participants, unit.suppressed ? '<5' : unit.screened, unit.suppressed ? '—' : percentage(unit.screened, unit.participants), unit.suppressed ? '—' : unit.average_bmi, unit.suppressed ? '—' : unit.high_risk]);
     try {
-      await exportReport({ format: exportFormat, filename: `ringkasan-gizi-${period}`, title: 'Dashboard Agregat Gizi', headers, rows,
-        beforeExport: (format) => api('/api/master/exports', { method: 'POST', body: jsonBody({ report: 'dashboard_aggregate', format, filters: { period }, row_count: rows.length }) }) });
-      onToast(exportFormat === 'pdf' ? 'Dialog cetak laporan dibuka.' : 'Ekspor agregat berhasil dan sudah dicatat di audit.');
-    } catch (e) { setError(e.message); }
+      await exportReport({ format, filename: `ringkasan-gizi-${period}`,
+        beforeExport: (requestedFormat) => apiFile('/api/reports/export', { method: 'POST', body: jsonBody({ report: 'dashboard_aggregate', format: requestedFormat, filters: { period } }) }) });
+      onToast('File laporan agregat berhasil diunduh dan dicatat di audit.');
+    } catch (e) { setError(e.message); throw e; }
   };
 
   const distribution = Object.entries(summary.bmi_distribution || {});
   const distributionTotal = distribution.reduce((total, [, count]) => total + Number(count || 0), 0);
   return <>
-    <Heading eyebrow="RINGKASAN ORGANISASI" title="Dashboard Agregat" description="Ringkasan organisasi tanpa data kesehatan individu." action={<div className="heading-actions"><select aria-label="Pilih periode" value={period} onChange={(event) => setPeriod(event.target.value)}>{options.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select><select aria-label="Format ekspor" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}><option value="csv">CSV</option><option value="xls">Excel</option><option value="pdf">Cetak / PDF</option></select><Btn kind="outline" onClick={exportData} disabled={!data}><Icon name="download" size={17} /> Ekspor</Btn></div>} />
+    <Heading eyebrow="RINGKASAN ORGANISASI" title="Dashboard Agregat" description="Ringkasan organisasi tanpa data kesehatan individu." action={<div className="heading-actions"><select aria-label="Pilih periode" value={period} onChange={(event) => setPeriod(event.target.value)}>{options.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select><ExportDialog label="Ekspor" title="Atur ekspor agregat" report="dashboard_aggregate" formats={['csv','pdf']} summary={`Ringkasan agregat untuk periode ${period}; kelompok kecil disamarkan.`} disabled={!data} onExport={exportData} /></div>} />
     {error && <div className="alert" role="alert">{error}</div>}
     <div className="metric-grid">
       <Metric label="Karyawan Terjadwal" value={numberText(summary.participants, 0)} delta={`${numberText(summary.schedules, 0)} jadwal pada periode`} icon="users" />

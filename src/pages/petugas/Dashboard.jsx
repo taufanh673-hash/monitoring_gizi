@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Heading, Btn, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
 import { Icon } from '../../components/Icon.jsx';
-import { api } from '../../api.js';
+import { api, apiFile } from '../../api.js';
 import { exportReport } from '../../utils/exportReport.js';
+import { ExportDialog } from '../../components/ExportDialog.jsx';
 
 const currentPeriod = () => new Date().toISOString().slice(0, 7);
 const dateText = (value) => value ? new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(new Date(`${String(value).slice(0, 10)}T00:00:00`)) : '—';
@@ -17,7 +18,6 @@ export function OpsDashboard({ onNavigate, onToast }) {
   const [unitId, setUnitId] = useState('');
   const [bmiCategory, setBmiCategory] = useState('');
   const [loading, setLoading] = useState(true);
-  const [exportFormat, setExportFormat] = useState('csv');
 
   useEffect(() => { api('/api/petugas/units').then((result) => setUnits(result.items || [])).catch((e) => setError(e.message)); }, []);
   useEffect(() => {
@@ -45,21 +45,21 @@ export function OpsDashboard({ onNavigate, onToast }) {
     return days < 0 ? `Terlambat ${Math.abs(days)} hari` : days === 0 ? 'Hari ini' : dateText(date);
   };
   const periodLabel = granularity === 'year' ? `Tahun ${period}` : period ? new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(new Date(`${period}-01T00:00:00`)) : 'Pilih periode';
-  const exportAggregate = async () => {
+  const exportAggregate = async ({ format }) => {
     if (!data) return;
     const headers = ['Periode','Unit','Peserta Terscreening','Pemeriksaan Final','Rata-rata BMI','Median BMI','Rata-rata Risk Score','Median Risk Score','Risiko Tinggi','Anomali','Distribusi BMI'];
     const values = [[period, unitId ? units.find((unit) => String(unit.id) === unitId)?.name : 'Semua Unit', summary.screened, summary.final_checks, summary.average_bmi, summary.median_bmi, summary.average_risk_score, summary.median_risk_score, summary.high_risk, summary.anomalies, distributionText(summary.bmi_distribution)], ...data.units.map((row) => [period, row.unit_name, row.screened, row.final_checks, row.average_bmi, row.median_bmi, row.average_risk_score, row.median_risk_score, row.high_risk, row.anomalies, distributionText(row.bmi_distribution)])];
     try {
-      await exportReport({ format: exportFormat, filename: `ringkasan-gizi-${period}`, title: 'Ringkasan Agregat Pemantauan Gizi', headers, rows: values,
-        beforeExport: (format) => api('/api/petugas/exports', { method: 'POST', body: JSON.stringify({ report: 'nutrition_aggregate', format, filters: { granularity, period, unit_id: unitId || null, bmi_category: bmiCategory || null }, row_count: values.length }) }) });
-      onToast?.(exportFormat === 'pdf' ? 'Dialog cetak laporan dibuka.' : 'Laporan agregat sesuai filter berhasil diekspor.');
-    } catch (e) { setError(e.message); }
+      await exportReport({ format, filename: `ringkasan-gizi-${period}`,
+        beforeExport: (requestedFormat) => apiFile('/api/reports/export', { method: 'POST', body: JSON.stringify({ report: 'nutrition_aggregate', format: requestedFormat, filters: { period, granularity, unit_id: unitId || null, bmi_category: bmiCategory || null } }) }) });
+      onToast?.('File laporan agregat sesuai filter berhasil diunduh.');
+    } catch (e) { setError(e.message); throw e; }
   };
 
   return <>
     <Heading eyebrow="OPERASIONAL PEMERIKSAAN" title="Dashboard Operasional"
       description="Progres pemeriksaan, distribusi indikator agregat, dan kasus prioritas untuk Petugas Gizi."
-      action={<div className="heading-actions"><select aria-label="Format ekspor" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}><option value="csv">CSV</option><option value="xls">Excel</option><option value="pdf">Cetak / PDF</option></select><Btn kind="outline" disabled={!data} onClick={exportAggregate}><Icon name="download" size={17} /> Ekspor</Btn><Btn kind="primary" onClick={() => onNavigate('exam')}><Icon name="plus" size={17} /> Catat pemeriksaan</Btn></div>} />
+      action={<div className="heading-actions"><ExportDialog label="Ekspor" title="Atur ringkasan monitoring" report="nutrition_aggregate" formats={['csv','pdf']} summary={`Agregat untuk ${periodLabel}; filter unit dan kategori BMI berlaku.`} disabled={!data} onExport={exportAggregate} /><Btn kind="primary" onClick={() => onNavigate('exam')}><Icon name="plus" size={17} /> Catat pemeriksaan</Btn></div>} />
     {error && <div className="alert" role="alert">{error}</div>}
     <div className="filter-row dashboard-period">
       <label>Periode<select value={granularity} onChange={(e) => { setGranularity(e.target.value); setPeriod(e.target.value === 'year' ? String(new Date().getFullYear()) : currentPeriod()); }}><option value="month">Bulanan</option><option value="year">Tahunan</option></select></label>

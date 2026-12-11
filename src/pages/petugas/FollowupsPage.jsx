@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Heading, Btn, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
 import { Icon } from '../../components/Icon.jsx';
-import { api, jsonBody } from '../../api.js';
+import { api, apiFile, jsonBody } from '../../api.js';
 import { exportReport } from '../../utils/exportReport.js';
+import { ExportDialog } from '../../components/ExportDialog.jsx';
 
 const statusLabel = { open: 'Terbuka', assigned: 'Ditugaskan', in_progress: 'Ditangani', completed: 'Resolved', cancelled: 'Dibatalkan' };
 const priorityLabel = { urgent: 'Mendesak', high: 'Tinggi', medium: 'Sedang', low: 'Rendah' };
@@ -19,7 +20,6 @@ export function FollowupsPage({ onToast }) {
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [exportFormat, setExportFormat] = useState('csv');
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -53,14 +53,14 @@ export function FollowupsPage({ onToast }) {
       setEvents(result.items || []);
     } catch (e) { setError(e.message); }
   };
-  const exportRows = async () => {
+  const exportRows = async ({ format }) => {
     const headers = ['ID', 'Karyawan', 'Unit', 'Prioritas', 'Skor Risiko', 'Tenggat', 'Status', 'Catatan'];
     const data = visibleRows.map((row) => [row.id, row.employee_name, row.unit_name, priorityLabel[row.priority], row.risk_score, row.due_date, statusLabel[row.status], row.action_note]);
     try {
-      await exportReport({ format: exportFormat, filename: 'antrean-tindak-lanjut', title: 'Antrean Tindak Lanjut', headers, rows: data,
-        beforeExport: (format) => api('/api/petugas/exports', { method: 'POST', body: jsonBody({ report: 'follow_up_queue', format, filters: { status: statusFilter, unit_id: unitFilter, priority: priorityFilter }, row_count: data.length }) }) });
-      onToast?.(exportFormat === 'pdf' ? 'Dialog cetak laporan dibuka.' : 'Antrean berhasil diekspor.');
-    } catch (e) { setError(e.message); }
+      await exportReport({ format, filename: 'antrean-tindak-lanjut',
+        beforeExport: (requestedFormat) => apiFile('/api/reports/export', { method: 'POST', body: jsonBody({ report: 'follow_up_queue', format: requestedFormat, filters: { status: statusFilter, unit_id: unitFilter, priority: priorityFilter } }) }) });
+      onToast?.('File antrean berhasil diunduh.');
+    } catch (e) { setError(e.message); throw e; }
   };
 
   const openCount = rows.filter((row) => ['open','assigned'].includes(row.status)).length;
@@ -70,7 +70,7 @@ export function FollowupsPage({ onToast }) {
   return <>
     <Heading eyebrow="PRIORITAS PENDAMPINGAN" title="Antrean Tindak Lanjut"
       description="Kasus yang ditugaskan kepada akun Anda, diurutkan berdasarkan prioritas dan tenggat."
-      action={<div className="heading-actions"><select aria-label="Format ekspor" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}><option value="csv">CSV</option><option value="xls">Excel</option><option value="pdf">Cetak / PDF</option></select><Btn kind="outline" onClick={exportRows}><Icon name="download" size={17} /> Ekspor antrean</Btn></div>} />
+      action={<ExportDialog label="Ekspor antrean" title="Atur ekspor tindak lanjut" report="follow_up_queue" formats={['csv','pdf']} summary="Hanya kasus yang ditugaskan ke akun Anda; filter status, unit, dan prioritas berlaku." onExport={exportRows} />} />
     {error && <div className="alert" role="alert">{error}</div>}
     <div className="metric-grid compact-metrics">
       <Metric label="Kasus Terbuka" value={openCount} delta="Terbuka atau ditugaskan" icon="flag" color="orange" />

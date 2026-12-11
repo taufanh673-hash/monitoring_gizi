@@ -247,6 +247,13 @@ td b { color: var(--heading); font-weight: var(--semibold); }
 .empty-state { padding: var(--s3) 0; }
 .modal-actions { grid-column: 1 / -1; }
 .modal-actions .btn { min-width: 96px; }
+.export-modal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.export-modal > p, .export-sections { grid-column: 1 / -1; }
+.export-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s4); margin: 0; padding: var(--s3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.export-sections legend { padding: 0 var(--s1); color: var(--muted); font-size: var(--caption); }
+.export-sections label { display: flex; align-items: center; gap: var(--s2); }
+.export-sections input { width: auto; }
+.notice { padding: var(--s3) var(--s4); border: 1px solid var(--border-positive); border-radius: var(--radius-md); background: var(--primary-soft); color: var(--heading); }
 
 /* Data views and charts */
 .role-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4); margin-top: var(--s6); }

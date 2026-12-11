@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, jsonBody } from '../../api.js';
+import { api, apiFile, jsonBody } from '../../api.js';
 import { Heading, Btn, Metric, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
 import { Icon } from '../../components/Icon.jsx';
 import { exportReport } from '../../utils/exportReport.js';
+import { ExportDialog } from '../../components/ExportDialog.jsx';
 
 const PAGE_SIZE = 8;
 const initialEmployee = () => ({ employee_no: '', name: '', sex: '', birth_date: '', unit_id: '', job_title_id: '', status: 'active' });
@@ -86,7 +87,6 @@ export function MasterPage({ onToast }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [exportFormat, setExportFormat] = useState('csv');
   const [entryMode, setEntryMode] = useState('manual');
   const [csvFile, setCsvFile] = useState(null);
 
@@ -242,8 +242,7 @@ export function MasterPage({ onToast }) {
     } catch (e) { setError(e.message); }
   };
 
-  const exportCsv = async () => {
-    const report = tab === 'employees' ? 'master_employees' : 'master_units';
+  const exportCsv = async ({ format, report }) => {
     const headers = tab === 'employees'
       ? ['Nomor karyawan', 'Nama', 'Jenis kelamin', 'Tanggal lahir', 'Unit', 'Jabatan', 'Status']
       : ['Kode unit', 'Nama unit', 'Unit induk', 'Jumlah karyawan', 'Status'];
@@ -251,10 +250,10 @@ export function MasterPage({ onToast }) {
       ? [row.employee_no, row.name, row.sex, row.birth_date, row.unit_name, row.job_title_name, statusText[row.status] || row.status]
       : [row.code, row.name, row.parent_name, employees.filter((employee) => employee.unit_id === row.id && employee.status === 'active').length, statusText[row.status] || row.status]);
     try {
-      await exportReport({ format: exportFormat, filename: report, title: tab === 'employees' ? 'Data Karyawan' : 'Data Unit Kerja', headers, rows: data,
-        beforeExport: (format) => api('/api/master/exports', { method: 'POST', body: jsonBody({ report, format, filters: { query, status: statusFilter }, row_count: data.length }) }) });
-      onToast(exportFormat === 'pdf' ? 'Dialog cetak laporan dibuka.' : 'Data berhasil diekspor dan tercatat di audit.');
-    } catch (e) { setError(e.message); }
+      await exportReport({ format, filename: report,
+        beforeExport: (requestedFormat) => apiFile('/api/reports/export', { method: 'POST', body: jsonBody({ report, format: requestedFormat, filters: { query, status: statusFilter } }) }) });
+      onToast('File data berhasil diunduh dan dicatat di audit.');
+    } catch (e) { setError(e.message); throw e; }
   };
 
   return <>
@@ -262,7 +261,7 @@ export function MasterPage({ onToast }) {
     {error && <div className="alert" role="alert">{error}</div>}
     <div className="metric-grid compact-metrics"><Metric label="Karyawan Aktif" value={activeEmployees} delta="Data karyawan" icon="users" color="blue" /><Metric label="Unit Aktif" value={activeUnits} delta="Struktur organisasi" icon="master" color="green" /></div>
     <div className="tabs"><button className={tab === 'employees' ? 'active' : ''} onClick={() => selectTab('employees')}>Karyawan <span>{employees.length}</span></button><button className={tab === 'units' ? 'active' : ''} onClick={() => selectTab('units')}>Unit Kerja <span>{units.length}</span></button></div>
-    <Panel title={tab === 'employees' ? 'Daftar Karyawan' : 'Struktur Unit Kerja'} subtitle="Data dimuat dan disimpan melalui API." action={<div className="toolbar"><span className="search-box"><Icon name="search" /><input className="search" placeholder="Cari nama atau kode…" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} /></span><select aria-label="Filter status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}><option value="">Semua status</option><option value="active">Aktif</option><option value="inactive">Nonaktif</option></select><select aria-label="Format ekspor" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}><option value="csv">CSV</option><option value="xls">Excel</option><option value="pdf">Cetak / PDF</option></select><Btn kind="outline" onClick={exportCsv}><Icon name="download" size={17} /> Ekspor</Btn></div>}>
+    <Panel title={tab === 'employees' ? 'Daftar Karyawan' : 'Struktur Unit Kerja'} subtitle="Data dimuat dan disimpan melalui API." action={<div className="toolbar"><span className="search-box"><Icon name="search" /><input className="search" placeholder="Cari nama atau kode…" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} /></span><select aria-label="Filter status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}><option value="">Semua status</option><option value="active">Aktif</option><option value="inactive">Nonaktif</option></select><ExportDialog key={tab} label="Ekspor" title="Atur ekspor data master" report={tab === 'employees' ? 'master_employees' : 'master_units'} formats={['csv','pdf']} summary={`Filter pencarian dan status saat ini: ${statusFilter || 'semua status'}.`} onExport={exportCsv} /></div>}>
       <SimpleTable headers={tab === 'employees' ? ['NO. KARYAWAN', 'NAMA LENGKAP', 'UNIT KERJA', 'JABATAN', 'STATUS', 'AKSI'] : ['KODE UNIT', 'NAMA UNIT', 'UNIT INDUK', 'KARYAWAN', 'STATUS', 'AKSI']}>
         {pageRows.map((row) => <tr key={row.id}>
           {tab === 'employees' ? <><td className="mono">{row.employee_no}</td><td><b>{row.name}</b><small className="cell-sub">{row.sex === 'male' ? 'Pria' : row.sex === 'female' ? 'Wanita' : '—'}{ageOf(row.birth_date) !== '—' ? ` · ${ageOf(row.birth_date)} tahun` : ''}</small></td><td>{row.unit_name}</td><td>{row.job_title_name || '—'}</td></> : <><td className="mono">{row.code}</td><td><b>{row.name}</b></td><td>{row.parent_name || '—'}</td><td>{(() => { const count = employees.filter((employee) => employee.unit_id === row.id && employee.status === 'active').length; return count > 0 && count < 5 ? <Pill tone="muted">&lt;5</Pill> : count; })()}</td></>}
