@@ -5,6 +5,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 COPY migrations ./migrations
 COPY src ./src
+COPY assets ./assets
 RUN mkdir -p /app/uploads && chown -R node:node /app
 USER node
 EXPOSE 4000

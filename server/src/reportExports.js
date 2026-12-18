@@ -1,4 +1,8 @@
 import { deflateRawSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+
+// RGB image, flattened on white and compressed for the PDF image XObject.
+const logoHex = readFileSync(new URL('../assets/sismg-logo.rgb.deflate', import.meta.url)).toString('hex') + '>';
 
 const safeName = (value) => String(value || 'laporan').normalize('NFKD').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-|-$/g, '').slice(0, 70) || 'laporan';
 const display = (value) => value == null ? '' : value instanceof Date ? value.toISOString() : typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -104,12 +108,13 @@ export function makePdf({ title, subtitle, headers, rows, chart, charts, bio }) 
 function makePdfDocument(pages, pageWidth, pageHeight) {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', null,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
+    `<< /Type /XObject /Subtype /Image /Width 240 /Height 270 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] /Length ${logoHex.length} >>\nstream\n${logoHex}\nendstream`];
   const pageRefs = [];
   pages.forEach((content, i) => {
     const pageId = objects.length + 1, contentId = pageId + 1;
     pageRefs.push(`${pageId} 0 R`);
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`);
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Logo 5 0 R >> >> /Contents ${contentId} 0 R >>`);
     objects.push(`<< /Length ${Buffer.byteLength(content, 'ascii')} >>\nstream\n${content}\nendstream`);
   });
   objects[1] = `<< /Type /Pages /Kids [${pageRefs.join(' ')}] /Count ${pages.length} >>`;
@@ -147,10 +152,7 @@ const metricValue = (row, metric) => {
 const formatMetric = (value) => value == null ? '-' : Number(value).toFixed(1);
 
 function drawEmployeeLogo(commands) {
-  commands.push('0.07 0.43 0.37 rg', '42 766 46 46 re f',
-    '1 1 1 rg', 'q 61 773 m 70 797 77 803 82 804 c 83 789 77 779 61 773 c f Q',
-    'q 64 775 m 58 786 53 796 49 805 c 60 801 68 797 75 791 c 73 784 69 779 64 775 c f Q',
-    '1 1 1 RG 1.3 w 55 779 m 68 791 l S');
+  commands.push('q 48 0 0 54 42 759 cm /Logo Do Q');
 }
 
 function drawEmployeeHeader(commands, title, page, totalPages, width = 595, height = 842) {

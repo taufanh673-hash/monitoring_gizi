@@ -71,7 +71,7 @@ export default function AppShell({ user, onLogout }) {
       <button className="sidebar-overlay" aria-label="Tutup menu" onClick={() => setSidebarOpen(false)} />
       <aside className={`app-sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
         <div className="brand sidebar-brand">
-          <span className="brand-mark"><Icon name="leaf" /></span>
+          <span className="brand-mark sidebar-logo"><img src="/sismg-logo.png" alt="Logo SisMG" /></span>
           <span><b>Pantauan Gizi</b><small>MONITORING KARYAWAN</small></span>
           <button className="sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Tutup menu"><Icon name="close" /></button>
         </div>
