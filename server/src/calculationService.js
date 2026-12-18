@@ -7,7 +7,7 @@ const priorities = new Set(['low', 'medium', 'high', 'urgent']);
 const unavailable = (metricCode, formulaVersion, reason, breakdown = {}) => ({
   metric_code: metricCode,
   value: null,
-  category: reason,
+  category: null,
   calculation_status: 'unavailable',
   formula_version: formulaVersion,
   breakdown_json: { reason, ...breakdown },
@@ -28,10 +28,19 @@ function finiteNumber(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+// PostgreSQL drivers may return DATE and timestamptz as Date objects.
+function dateKey(value) {
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : null;
+  const match = String(value ?? '').match(/^(\d{4}-\d{2}-\d{2})(?:$|T| )/);
+  if (!match) return null;
+  const parsed = new Date(`${match[1]}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === match[1] ? match[1] : null;
+}
+
 function ageOnDate(birthDate, checkedAt) {
   if (!birthDate || !checkedAt) return null;
-  const birth = new Date(`${String(birthDate).slice(0, 10)}T00:00:00Z`);
-  const check = new Date(`${String(checkedAt).slice(0, 10)}T00:00:00Z`);
+  const birth = new Date(`${dateKey(birthDate)}T00:00:00Z`);
+  const check = new Date(`${dateKey(checkedAt)}T00:00:00Z`);
   if (!Number.isFinite(birth.getTime()) || !Number.isFinite(check.getTime()) || birth > check) return null;
   let age = check.getUTCFullYear() - birth.getUTCFullYear();
   const beforeBirthday = check.getUTCMonth() < birth.getUTCMonth()
@@ -56,8 +65,18 @@ function median(values) {
 }
 
 function monthIndex(value) {
-  const date = new Date(`${String(value).slice(0, 10)}T00:00:00Z`);
+  const date = new Date(`${dateKey(value)}T00:00:00Z`);
   return Number.isFinite(date.getTime()) ? date.getUTCFullYear() * 12 + date.getUTCMonth() : null;
+}
+
+function uniqueMonths(items, key) {
+  const seen = new Set();
+  return items.filter((item) => {
+    const month = item[key];
+    if (seen.has(month)) return false;
+    seen.add(month);
+    return true;
+  });
 }
 
 function linearTrend(points) {
@@ -79,7 +98,7 @@ function assertRuleConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Konfigurasi aturan harus berupa objek JSON.');
   if (!Array.isArray(config.bmi_categories) || !config.bmi_categories.length) throw new Error('Aturan BMI belum memiliki kategori.');
   const categories = [...config.bmi_categories].sort((a, b) => Number(a.min) - Number(b.min));
-  if (categories.some((item) => typeof item.label !== 'string' || !item.label.trim()
+  if (categories.some((item) => typeof item.label !== 'string' || !item.label.trim() || Array.from(item.label).length > 60
       || !Number.isFinite(Number(item.min)) || Number(item.min) < 0
       || (item.max !== null && item.max !== undefined && (!Number.isFinite(Number(item.max)) || Number(item.max) <= Number(item.min))))) {
     throw new Error('Rentang kategori BMI tidak valid.');
@@ -120,7 +139,7 @@ function assertRuleConfig(config) {
   for (let i = 0; i < bands.length; i += 1) {
     const band = bands[i];
     if (!Number.isFinite(Number(band.min)) || !Number.isFinite(Number(band.max)) || Number(band.max) < Number(band.min)
-        || typeof band.label !== 'string' || !band.label.trim() || !priorities.has(band.priority)
+        || typeof band.label !== 'string' || !band.label.trim() || Array.from(band.label).length > 60 || !priorities.has(band.priority)
         || !Number.isInteger(Number(band.sla_days)) || Number(band.sla_days) < 1 || typeof band.follow_up !== 'boolean') {
       throw new Error('Rentang risk score harus menyertakan kategori, prioritas, SLA, dan status follow-up.');
     }
@@ -182,17 +201,21 @@ export function validateRuleConfig(config) {
 
 export function calculateNutritionResults({ measurements = {}, employee = {}, checkedAt, history = [], rule }) {
   if (!rule?.code || !Number.isInteger(Number(rule.version)) || Number(rule.version) < 1) throw new Error('Versi aturan kalkulasi tidak valid.');
+  if (!dateKey(checkedAt)) throw new Error('Tanggal pemeriksaan tidak valid.');
   const config = typeof rule.config_json === 'string' ? JSON.parse(rule.config_json) : rule.config_json;
   assertRuleConfig(config);
   const formulaVersion = `${rule.code}@${rule.version}`;
   const values = Object.fromEntries(Object.entries(measurements).map(([key, value]) => [key, finiteNumber(value)]));
-  const height = values.height_cm;
-  const weight = values.weight_kg;
+  const height = values.height_cm ?? null;
+  const weight = values.weight_kg ?? null;
+  values.activity_factor ??= null;
   if (height === null || height <= 0) throw new Error('Tinggi badan harus lebih besar dari 0 cm.');
   if (weight === null || weight <= 0) throw new Error('Berat badan harus lebih besar dari 0 kg.');
   if (values.activity_factor !== null && !activityFactors.has(values.activity_factor)) throw new Error('Faktor aktivitas tidak sesuai daftar yang ditetapkan SRS.');
 
-  const sortedHistory = [...history].sort((a, b) => String(b.checked_at).localeCompare(String(a.checked_at)));
+  const checkDate = dateKey(checkedAt);
+  const sortedHistory = history.filter((item) => dateKey(item.checked_at) && dateKey(item.checked_at) <= checkDate)
+    .sort((a, b) => dateKey(b.checked_at).localeCompare(dateKey(a.checked_at)));
   const priorWeights = sortedHistory.map((item) => finiteNumber(item.weight_kg)).filter((value) => value !== null && value > 0);
   const previousWeight = finiteNumber(sortedHistory.find((item) => finiteNumber(item.weight_kg) !== null)?.weight_kg);
   const age = ageOnDate(employee.birth_date, checkedAt);
@@ -219,24 +242,21 @@ export function calculateNutritionResults({ measurements = {}, employee = {}, ch
   results.push(changePercent === null
     ? unavailable('weight_change', formulaVersion, previousWeight === 0 ? 'Berat sebelumnya bernilai nol; perubahan persen tidak dihitung.' : 'Data berat sebelumnya belum tersedia.')
     : computed('weight_change', changePercent, null, formulaVersion, { previous_weight_kg: previousWeight, current_weight_kg: weight }));
-  const waist = values.waist_cm;
+  const waist = values.waist_cm ?? null;
   results.push(waist === null || waist <= 0
     ? unavailable('waist_height_ratio', formulaVersion, 'Lingkar pinggang positif belum tersedia.')
     : computed('waist_height_ratio', waist / height, null, formulaVersion, { waist_cm: waist, height_cm: height }));
 
   const currentMonth = monthIndex(checkedAt);
-  const trendPoints = [{ checked_at: checkedAt, weight_kg: weight }, ...sortedHistory]
+  const trendPoints = uniqueMonths([{ checked_at: checkedAt, weight_kg: weight }, ...sortedHistory]
     .map((item) => ({ x: monthIndex(item.checked_at), y: finiteNumber(item.weight_kg) }))
     .filter((point) => point.x !== null && point.y !== null && point.y > 0 && currentMonth - point.x <= 5 && currentMonth >= point.x)
-    .sort((a, b) => a.x - b.x)
-    .filter((point, index, list) => index === list.findIndex((candidate) => candidate.x === point.x));
+    .sort((a, b) => a.x - b.x), 'x');
   const trend = linearTrend(trendPoints);
-  const movingWeights = [{ checked_at: checkedAt, weight_kg: weight }, ...sortedHistory]
+  const movingWeights = uniqueMonths([{ checked_at: checkedAt, weight_kg: weight }, ...sortedHistory]
     .map((item) => ({ month: monthIndex(item.checked_at), weight: finiteNumber(item.weight_kg) }))
     .filter((item) => item.month !== null && item.weight !== null && item.weight > 0 && currentMonth - item.month <= 2 && currentMonth >= item.month)
-    .sort((a, b) => b.month - a.month)
-    .filter((item, index, list) => index === list.findIndex((candidate) => candidate.month === item.month))
-    .slice(0, 3);
+    .sort((a, b) => b.month - a.month), 'month').slice(0, 3);
   const movingAverage = movingWeights.length < 2 ? null : movingWeights.reduce((sum, item) => sum + item.weight, 0) / movingWeights.length;
   results.push(trend === null
     ? unavailable('trend', formulaVersion, 'Minimal tiga pemeriksaan valid dalam enam bulan diperlukan untuk menghitung tren.', { moving_average_3_month: movingAverage, moving_average_points: movingWeights.length })

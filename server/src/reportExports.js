@@ -11,8 +11,8 @@ export function makeCsv(headers, rows) {
   return `\uFEFF${[headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')}`;
 }
 
-const pdfText = (value) => display(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-  .replace(/[^\x20-\x7e]/g, ' ').replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
+const pdfPlain = (value) => display(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, ' ');
+const pdfText = (value) => pdfPlain(value).replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
 function pdfPage(title, subtitle, headers, rows, page, totalPages, charts, landscape) {
   const width = landscape ? 842 : 595, height = landscape ? 595 : 842, tableWidth = width - 84;
   const top = height - 45;
@@ -68,12 +68,18 @@ export function makePdf({ title, subtitle, headers, rows, chart, charts }) {
   const pages = [];
   const pageCount = Math.max(1, Math.ceil(rows.length / rowsPerPage));
   for (let i = 0; i < pageCount; i += 1) pages.push(pdfPage(title, subtitle, headers, rows.slice(i * rowsPerPage, (i + 1) * rowsPerPage), i, pageCount, chartSeries, landscape));
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'];
+  return makePdfDocument(pages, pageWidth, pageHeight);
+}
+
+function makePdfDocument(pages, pageWidth, pageHeight) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', null,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
   const pageRefs = [];
   pages.forEach((content, i) => {
     const pageId = objects.length + 1, contentId = pageId + 1;
     pageRefs.push(`${pageId} 0 R`);
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`);
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`);
     objects.push(`<< /Length ${Buffer.byteLength(content, 'ascii')} >>\nstream\n${content}\nendstream`);
   });
   objects[1] = `<< /Type /Pages /Kids [${pageRefs.join(' ')}] /Count ${pages.length} >>`;
@@ -82,6 +88,205 @@ export function makePdf({ title, subtitle, headers, rows, chart, charts }) {
   const xref = Buffer.byteLength(out, 'ascii');
   out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1).map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
   return Buffer.from(out, 'ascii');
+}
+
+const employeeField = (commands, label, value, x, y, width) => {
+  commands.push('0.39 0.45 0.48 rg', `BT /F1 8 Tf ${x} ${y} Td (${pdfText(label)}) Tj ET`,
+    '0.08 0.12 0.14 rg', `BT /F1 10 Tf ${x} ${y - 15} Td (${pdfText(value || '-')}) Tj ET`,
+    '0.45 0.5 0.52 RG 0.55 w', `${x} ${y - 20} m ${x + width} ${y - 20} l S`);
+};
+
+const sectionTitle = (commands, number, title, y) => {
+  commands.push('0.08 0.13 0.15 rg', `BT /F2 11 Tf 42 ${y} Td (${number}. ${pdfText(title)}) Tj ET`);
+};
+
+const monthLabel = (value) => {
+  const match = /^(\d{4})-(\d{2})/.exec(String(value || ''));
+  if (!match) return String(value || '').slice(0, 7);
+  const month = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'][Number(match[2]) - 1];
+  return `${month || match[2]} ${match[1]}`;
+};
+
+const metricValue = (row, metric) => {
+  const calculated = row.calculations?.[metric]?.value;
+  const measured = row.measurements?.[metric]?.value;
+  const value = calculated ?? measured;
+  return value == null || !Number.isFinite(Number(value)) ? null : Number(value);
+};
+
+const formatMetric = (value) => value == null ? '-' : Number(value).toFixed(1);
+
+function drawEmployeeLogo(commands) {
+  commands.push('0.07 0.43 0.37 rg', '42 766 46 46 re f',
+    '1 1 1 rg', 'q 61 773 m 70 797 77 803 82 804 c 83 789 77 779 61 773 c f Q',
+    'q 64 775 m 58 786 53 796 49 805 c 60 801 68 797 75 791 c 73 784 69 779 64 775 c f Q',
+    '1 1 1 RG 1.3 w 55 779 m 68 791 l S');
+}
+
+function drawEmployeeHeader(commands, title, page, totalPages) {
+  drawEmployeeLogo(commands);
+  commands.push('0.08 0.12 0.14 rg', 'BT /F1 15 Tf 102 792 Td (SISTEM MONITORING) Tj ET',
+    'BT /F1 15 Tf 102 773 Td (GIZI KARYAWAN) Tj ET',
+    '0.38 0.43 0.45 rg', `BT /F1 8 Tf 400 791 Td (${pdfText(title)}) Tj ET`,
+    `BT /F1 7 Tf 400 776 Td (NutriCare | Rahasia) Tj ET`,
+    '0.08 0.12 0.14 RG 0.8 w 42 752 m 553 752 l S');
+  commands.push('0.37 0.42 0.44 rg', `BT /F1 7 Tf 42 27 Td (NutriCare | Data pemeriksaan bukan diagnosis | Halaman ${page} dari ${totalPages}) Tj ET`);
+}
+
+function drawEmployeeChart(commands, history) {
+  const series = [
+    { key: 'weight_kg', label: 'Berat (kg)', color: '0.39 0.40 0.86' },
+    { key: 'bmi', label: 'BMI', color: '0.20 0.68 0.57' },
+    { key: 'waist_cm', label: 'Lingkar pinggang (cm)', color: '0.96 0.51 0.47' },
+  ];
+  const grouped = new Map();
+  history.filter((row) => row.status === 'final').forEach((row) => {
+    const period = String(row.period || row.checked_at || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(period)) return;
+    const bucket = grouped.get(period) || { period, values: {} };
+    for (const item of series) {
+      const value = metricValue(row, item.key);
+      if (value != null) (bucket.values[item.key] ||= []).push(value);
+    }
+    grouped.set(period, bucket);
+  });
+  const points = [...grouped.values()].sort((a, b) => a.period.localeCompare(b.period)).slice(-6)
+    .map((bucket) => ({ period: bucket.period, values: Object.fromEntries(series.map((item) => {
+      const values = bucket.values[item.key] || [];
+      return [item.key, values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null];
+    })) }));
+  const plotX = 111, plotWidth = 412, top = 526, rowHeight = 25, gridBottom = top - Math.max(points.length, 1) * rowHeight + 6;
+  for (let tick = 0; tick <= 100; tick += 20) {
+    const x = plotX + plotWidth * tick / 100;
+    commands.push('0.77 0.8 0.81 RG 0.35 w', `${x} ${gridBottom - 2} m ${x} ${top + 5} l S`,
+      '0.36 0.4 0.42 rg', `BT /F1 6 Tf ${x - 5} ${top + 12} Td (${tick}) Tj ET`);
+  }
+  if (!points.length) {
+    commands.push('0.4 0.45 0.47 rg', 'BT /F1 9 Tf 118 468 Td (Belum tersedia data pemeriksaan final untuk grafik.) Tj ET');
+  }
+  points.forEach((point, index) => {
+    const baseY = top - (index + 1) * rowHeight + 3;
+    commands.push('0.22 0.26 0.28 rg', `BT /F1 7 Tf 43 ${baseY + 2} Td (${pdfText(monthLabel(point.period))}) Tj ET`);
+    series.forEach((item, seriesIndex) => {
+      const value = point.values[item.key];
+      if (value == null) return;
+      const maxValue = Math.max(...points.map((entry) => entry.values[item.key] || 0), 0.01);
+      const barWidth = Math.max(2, plotWidth * value / maxValue);
+      const y = baseY + 10 - seriesIndex * 6;
+      commands.push(`${item.color} rg`, `${plotX} ${y} ${barWidth} 4.2 re f`,
+        '0.2 0.23 0.24 rg', `BT /F1 6 Tf ${Math.min(plotX + barWidth + 3, 536)} ${y + 0.5} Td (${pdfText(formatMetric(value))}) Tj ET`);
+    });
+  });
+  let legendX = 111;
+  series.forEach((item) => {
+    commands.push(`${item.color} rg`, `${legendX} 356 7 7 re f`, '0.22 0.26 0.28 rg',
+      `BT /F1 7 Tf ${legendX + 11} 356 Td (${pdfText(item.label)}) Tj ET`);
+    legendX += item.key === 'waist_cm' ? 127 : 94;
+  });
+  commands.push('0.38 0.43 0.45 rg', 'BT /F1 6 Tf 111 344 Td (Rata-rata per periode pemeriksaan; setiap metrik memakai skala relatifnya sendiri.) Tj ET');
+}
+
+const employeeTableHeaders = ['Tanggal','Periode','Berat kg','BMI','Kategori BMI','Lingkar cm','Risiko','Tindak lanjut'];
+const employeeTableWidths = [53,49,54,43,75,58,70,109];
+
+function employeeTableRow(row) {
+  return [String(row.checked_at || '').slice(0, 10), String(row.period || '').slice(0, 7),
+    formatMetric(metricValue(row, 'weight_kg')), formatMetric(metricValue(row, 'bmi')),
+    row.calculations?.bmi?.category || '-', formatMetric(metricValue(row, 'waist_cm')),
+    formatMetric(metricValue(row, 'risk_score')), row.follow_up_status || (row.status === 'final' ? 'Tidak ada' : 'Draft')];
+}
+
+function drawEmployeeTable(commands, rows, startY, continued = false) {
+  const left = 42, tableWidth = employeeTableWidths.reduce((sum, width) => sum + width, 0), headerH = 22, rowH = 17;
+  commands.push('0.07 0.43 0.37 rg', `${left} ${startY - headerH} ${tableWidth} ${headerH} re f`, '1 1 1 rg');
+  let x = left;
+  employeeTableHeaders.forEach((header, index) => {
+    commands.push(`BT /F2 6.7 Tf ${x + 3} ${startY - 14} Td (${pdfText(header)}) Tj ET`);
+    x += employeeTableWidths[index];
+  });
+  let y = startY - headerH;
+  if (!rows.length && !continued) {
+    commands.push('0.96 0.97 0.97 rg', `${left} ${y - rowH} ${tableWidth} ${rowH} re f`, '0.22 0.26 0.28 rg',
+      `BT /F1 7 Tf ${left + 5} ${y - 11} Td (Belum ada histori pemeriksaan pada filter yang dipilih.) Tj ET`);
+    return y - rowH;
+  }
+  rows.forEach((row, rowIndex) => {
+    if (rowIndex % 2 === 0) commands.push('0.95 0.97 0.97 rg', `${left} ${y - rowH} ${tableWidth} ${rowH} re f`);
+    const values = employeeTableRow(row); x = left;
+    values.forEach((value, index) => {
+      const maxChars = Math.max(5, Math.floor((employeeTableWidths[index] - 6) / 3.4));
+      commands.push('0.12 0.16 0.17 rg', `BT /F1 6.4 Tf ${x + 3} ${y - 11.5} Td (${pdfText(String(value).slice(0, maxChars))}) Tj ET`);
+      x += employeeTableWidths[index];
+    });
+    y -= rowH;
+  });
+  return y;
+}
+
+function drawRecommendations(commands, history, startY, maxItems = 3) {
+  const recommendations = [...new Map(history.filter((row) => row.follow_up_note)
+    .map((row) => [String(row.follow_up_note).trim(), row])).values()].slice(0, maxItems);
+  sectionTitle(commands, '4', 'SARAN TINDAK LANJUT', startY);
+  if (!recommendations.length) {
+    commands.push('0.32 0.37 0.39 rg', `BT /F1 8 Tf 58 ${startY - 19} Td (Belum ada saran tindak lanjut yang tercatat.) Tj ET`,
+      `BT /F1 7 Tf 58 ${startY - 33} Td (Bagian ini menampilkan catatan tersimpan dan bukan rekomendasi medis otomatis.) Tj ET`);
+    return;
+  }
+  let y = startY - 21;
+  recommendations.forEach((row, index) => {
+    const text = pdfPlain(row.follow_up_note).slice(0, 112);
+    commands.push('0.1 0.14 0.15 rg', `BT /F1 8 Tf 54 ${y} Td (${index + 1}. ${pdfText(text.slice(0, 88))}) Tj ET`);
+    if (text.length > 88) commands.push(`BT /F1 8 Tf 67 ${y - 12} Td (${pdfText(text.slice(88))}) Tj ET`);
+    y -= text.length > 88 ? 27 : 16;
+  });
+  commands.push('0.36 0.41 0.43 rg', `BT /F1 6.5 Tf 54 ${Math.max(y - 2, 42)} Td (Catatan tindak lanjut tersimpan; bukan rekomendasi medis otomatis.) Tj ET`);
+}
+
+function employeeBioCommands(commands, employee) {
+  sectionTitle(commands, '1', 'BIODATA KARYAWAN', 726);
+  employeeField(commands, 'Nama Lengkap', employee.name, 42, 702, 235);
+  employeeField(commands, 'Kode Karyawan', employee.employee_no, 318, 702, 235);
+  employeeField(commands, 'Unit Kerja', employee.unit_name, 42, 661, 235);
+  employeeField(commands, 'Jabatan', employee.job_title, 318, 661, 235);
+  const sexLabel = ({ female: 'Perempuan', male: 'Laki-laki', other: 'Lainnya', undisclosed: 'Tidak dicantumkan' })[employee.sex] || employee.sex || '-';
+  const statusLabel = employee.status === 'active' ? 'Aktif' : employee.status === 'inactive' ? 'Tidak Aktif' : employee.status || '-';
+  employeeField(commands, 'Jenis Kelamin', sexLabel, 42, 620, 150);
+  employeeField(commands, 'Tanggal Lahir', employee.birth_date || '-', 222, 620, 150);
+  employeeField(commands, 'Status', statusLabel, 402, 620, 150);
+}
+
+export function makeEmployeePdf({ title, employee, history = [] }) {
+  const pages = [], pageWidth = 595, pageHeight = 842;
+  const firstRows = history.slice(0, 6), remaining = history.slice(6);
+  const continuationChunks = [];
+  for (let i = 0; i < remaining.length; i += 30) continuationChunks.push(remaining.slice(i, i + 30));
+  const totalPages = 1 + continuationChunks.length;
+
+  const first = [];
+  drawEmployeeHeader(first, 'LAPORAN INDIVIDU', 1, totalPages);
+  employeeBioCommands(first, employee);
+  sectionTitle(first, '2', 'RINGKASAN GIZI KARYAWAN', 574);
+  first.push('0.39 0.44 0.46 rg', 'BT /F1 7 Tf 42 554 Td (Tren enam periode pemeriksaan final terakhir) Tj ET');
+  drawEmployeeChart(first, history);
+  sectionTitle(first, '3', 'KETERANGAN', 325);
+  first.push('0.08 0.13 0.15 rg', 'BT /F2 9 Tf 274 304 Td (TABEL) Tj ET');
+  const tableEnd = drawEmployeeTable(first, firstRows, 289);
+  if (history.length > 6) {
+    first.push('0.36 0.41 0.43 rg', `BT /F1 7 Tf 42 ${Math.max(tableEnd - 14, 72)} Td (Rincian pemeriksaan berlanjut pada halaman berikutnya.) Tj ET`);
+  } else {
+    drawRecommendations(first, history, Math.min(tableEnd - 25, 158), 3);
+  }
+  pages.push(first.join('\n'));
+
+  continuationChunks.forEach((chunk, index) => {
+    const commands = [];
+    drawEmployeeHeader(commands, 'LANJUTAN RIWAYAT PEMERIKSAAN', index + 2, totalPages);
+    commands.push('0.08 0.13 0.15 rg', `BT /F1 11 Tf 42 724 Td (3. RINGKASAN PEMERIKSAAN - LANJUTAN) Tj ET`);
+    const tableEndY = drawEmployeeTable(commands, chunk, 704, true);
+    if (index === continuationChunks.length - 1) drawRecommendations(commands, history, tableEndY - 18, 3);
+    pages.push(commands.join('\n'));
+  });
+  return makePdfDocument(pages, pageWidth, pageHeight);
 }
 
 const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
@@ -101,14 +306,19 @@ export function makeZip(files) {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(centrals.length, 8); end.writeUInt16LE(centrals.length, 10); end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, ...centrals, end]);
 }
-export function sendReport(res, { format, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files }) {
+export function sendReport(res, { format, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files, employeeProfile, employeeHistory }) {
   const baseName = safeName(filename || title), createdDate = new Date().toISOString().slice(0, 10);
   const name = `NutriCare_${baseName}_${createdDate}`;
   res.set('Cache-Control', 'no-store');
   res.set('Pragma', 'no-cache');
   res.set('X-Content-Type-Options', 'nosniff');
   if (format === 'csv') { res.type('text/csv; charset=utf-8').attachment(`${name}.csv`).send(makeCsv(headers, rows)); return; }
-  if (format === 'pdf') { res.type('application/pdf').attachment(`${name}.pdf`).send(makePdf({ title, subtitle, headers: pdfHeaders || headers, rows: pdfRows || rows, chart, charts })); return; }
+  if (format === 'pdf') {
+    const pdf = employeeProfile
+      ? makeEmployeePdf({ title, employee: employeeProfile, history: employeeHistory || [] })
+      : makePdf({ title, subtitle, headers: pdfHeaders || headers, rows: pdfRows || rows, chart, charts });
+    res.type('application/pdf').attachment(`${name}.pdf`).send(pdf); return;
+  }
   if (format === 'zip') { res.type('application/zip').attachment(`${name}.zip`).send(makeZip(files || { [`${name}.csv`]: makeCsv(headers, rows) })); return; }
   throw new Error('Format ekspor tidak didukung.');
 }

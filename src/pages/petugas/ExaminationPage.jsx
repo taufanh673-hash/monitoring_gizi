@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Heading, Btn, Panel, Pill, SimpleTable } from '../../components/ui.jsx';
 import { Icon } from '../../components/Icon.jsx';
 import { api, jsonBody } from '../../api.js';
+import { employeeAgeAtDate } from '../../utils/employeeAge.js';
 
 const initialForm = () => ({ id: null, schedule_id: '', employee_id: '', checked_at: new Date().toISOString().slice(0, 10), notes: '', measurements: { height_cm: '', weight_kg: '', waist_cm: '', activity_factor: '' } });
 const dateText = (value) => value ? new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(new Date(`${String(value).slice(0, 10)}T00:00:00`)) : '—';
@@ -14,6 +15,10 @@ export function ExaminationPage({ user, onToast }) {
   const [employees, setEmployees] = useState([]);
   const [checks, setChecks] = useState([]);
   const [lastCheck, setLastCheck] = useState(null);
+  const [employeeProfile, setEmployeeProfile] = useState(null);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const voiceSupported = typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+  useEffect(() => () => { if (voiceSupported) window.speechSynthesis.cancel(); }, [voiceSupported]);
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -21,6 +26,17 @@ export function ExaminationPage({ user, onToast }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const selectedSchedule = schedules.find((item) => String(item.id) === String(form.schedule_id));
+  const selectedEmployee = employees.find((item) => String(item.id) === String(form.employee_id))
+    || (String(employeeProfile?.id) === String(form.employee_id) ? employeeProfile : null);
+  const employeeAge = employeeAgeAtDate(selectedEmployee?.birth_date, form.checked_at);
+  const speakEmployee = (employee) => {
+    if (!voiceSupported || !employee) return;
+    const age = employeeAgeAtDate(employee.birth_date, form.checked_at);
+    const utterance = new SpeechSynthesisUtterance(`Karyawan ${employee.name}.${age === null ? '' : ` Usia ${age} tahun.`}`);
+    utterance.lang = 'id-ID';
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  };
   const eligibleEmployees = useMemo(() => employees.filter((item) => item.status === 'active'
     && (!selectedSchedule || Number(item.unit_id) === Number(selectedSchedule.unit_id))), [employees, selectedSchedule]);
 
@@ -65,10 +81,14 @@ export function ExaminationPage({ user, onToast }) {
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
+    setEmployeeProfile(null);
     if (!form.employee_id) { setLastCheck(null); return; }
     let active = true;
     api(`/api/petugas/employees/${form.employee_id}/history`).then((data) => {
-      if (active) setLastCheck(data.history?.find((item) => item.status === 'final') || null);
+      if (active) {
+        setEmployeeProfile(data.employee || null);
+        setLastCheck(data.history?.find((item) => item.status === 'final') || null);
+      }
     }).catch(() => { if (active) setLastCheck(null); });
     return () => { active = false; };
   }, [form.employee_id]);
@@ -156,10 +176,12 @@ export function ExaminationPage({ user, onToast }) {
         <Panel title="Identitas Pemeriksaan" subtitle="Pilih jadwal aktif dan karyawan dari unit terjadwal.">
           <div className="form-grid">
             <label>Jadwal pemeriksaan<select disabled={Boolean(form.id) || scheduleLoading} value={form.schedule_id} onChange={(e) => setForm({ ...form, schedule_id: e.target.value, employee_id: '' })}><option value="">{scheduleLoading ? 'Memuat jadwal…' : 'Pilih jadwal'}</option>{form.id && !schedules.some((item) => String(item.id) === String(form.schedule_id)) && <option value={form.schedule_id}>Jadwal tersimpan #{form.schedule_id}</option>}{schedules.map((schedule) => <option key={schedule.id} value={schedule.id}>{schedule.unit_name} · {String(schedule.period).slice(0,7)} · tenggat {dateText(schedule.due_date)}</option>)}</select></label>
-            <label>Pilih karyawan<select disabled={Boolean(form.id)} value={form.employee_id} onChange={(e) => setForm({ ...form, employee_id: e.target.value })}><option value="">Pilih peserta</option>{eligibleEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name} · {employee.employee_no}</option>)}</select></label>
+            <label>Pilih karyawan<select disabled={Boolean(form.id)} value={form.employee_id} onChange={(e) => { const id = e.target.value; setForm({ ...form, employee_id: id }); if (voiceEnabled) speakEmployee(eligibleEmployees.find((employee) => String(employee.id) === id)); }}><option value="">Pilih peserta</option>{eligibleEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name} · {employee.employee_no}</option>)}</select></label>
             <label>Tanggal pemeriksaan<input required type="date" value={form.checked_at} onChange={(e) => setForm({ ...form, checked_at: e.target.value })} /></label>
+            <label>Usia saat pemeriksaan<input name="employee_age" value={employeeAge === null ? '' : `${employeeAge} tahun`} placeholder={form.employee_id ? 'Tanggal lahir belum tersedia' : 'Pilih karyawan dahulu'} readOnly /></label>
             <label>Petugas pemeriksa<input value={user?.name || ''} readOnly /></label>
           </div>
+          {voiceSupported && <div className="form-actions"><label><input type="checkbox" style={{ width: 'auto' }} checked={voiceEnabled} onChange={(event) => { setVoiceEnabled(event.target.checked); if (!event.target.checked) window.speechSynthesis.cancel(); }} /> Bacakan nama dan usia saat dipilih</label><button type="button" className="link-btn" disabled={!selectedEmployee} onClick={() => speakEmployee(selectedEmployee)}>Bacakan ulang</button></div>}
           {schedules.length === 0 && !scheduleLoading && <p className="empty-state">Jadwal tidak ditemukan untuk periode ini. Periksa filter periode dan pastikan endpoint jadwal berhasil dimuat.</p>}
         </Panel>
         <Panel title="Pengukuran Antropometri" subtitle="Simpan draft untuk melengkapi data nanti. Validasi tinggi dan berat diterapkan saat finalisasi.">

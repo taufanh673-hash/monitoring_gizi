@@ -68,7 +68,7 @@ router.post('/export', asyncHandler(async (req, res) => {
   const f = req.body.filters && typeof req.body.filters === 'object' && !Array.isArray(req.body.filters) ? req.body.filters : {};
   if (!['csv', 'pdf', 'zip'].includes(format)) return res.status(400).json({ message: 'Format harus CSV, PDF, atau ZIP.' });
   const db = req.app.locals.pool;
-  let result, title, headers, rows, filename, subtitle = 'Data diambil dari PostgreSQL dan difilter sesuai hak akses akun.', chart, charts, files, pdfHeaders, pdfRows;
+  let result, title, headers, rows, filename, subtitle = 'Data diambil dari PostgreSQL dan difilter sesuai hak akses akun.', chart, charts, files, pdfHeaders, pdfRows, employeeProfile, employeeHistory;
 
   if (report === 'master_employees' || report === 'master_units') {
     if (!role(req, 'admin')) return forbidden(res);
@@ -183,6 +183,7 @@ router.post('/export', asyncHandler(async (req, res) => {
       WHERE e.id=$1 AND e.deleted_at IS NULL AND ($2::bigint IS NULL OR EXISTS(SELECT 1 FROM nutrition_checks own WHERE own.employee_id=e.id AND own.examiner_id=$2))`, [employeeId, examinerId]);
     if (!result.rowCount) return res.status(404).json({ message: 'Riwayat ini tidak ditemukan pada pemeriksaan milik Anda.' });
     const employee = result.rows[0];
+    employeeProfile = employee;
     const history = await db.query(`SELECT nc.id,nc.checked_at,nc.status,nc.notes,es.period,
       EXTRACT(YEAR FROM age(nc.checked_at::date,e.birth_date))::int age_at_exam,COALESCE(eu.name,examiner.display_name) examiner_name,
       rv.code rule_code,rv.version,follow_up.priority follow_up_priority,follow_up.due_date follow_up_due_date,
@@ -201,6 +202,7 @@ router.post('/export', asyncHandler(async (req, res) => {
         AND ($6::text IS NULL OR EXISTS(SELECT 1 FROM calculation_results rc WHERE rc.check_id=nc.id AND rc.metric_code='risk_score' AND rc.category=$6))
       GROUP BY nc.id,rv.code,rv.version,es.period,e.birth_date,eu.name,examiner.display_name,follow_up.priority,follow_up.due_date,follow_up.status,follow_up.action_note
       ORDER BY nc.checked_at DESC LIMIT 200`, [employeeId, examinerId, from, to, checkStatus, riskCategory, petugas ? req.user.id : null]);
+    employeeHistory = history.rows;
     const historyRows = history.rows.map((row) => [employee.employee_no,employee.name,employee.sex,employee.birth_date,row.age_at_exam,employee.unit_name,employee.job_title,employee.status,employee.join_date,
       row.checked_at,row.period,row.examiner_name,row.status,
       row.measurements?.height_cm?.value ?? '',row.measurements?.weight_kg?.value ?? '',row.measurements?.waist_cm?.value ?? '',
@@ -309,7 +311,7 @@ router.post('/export', asyncHandler(async (req, res) => {
   } else return res.status(400).json({ message: 'Jenis laporan tidak dikenal.' });
 
   rows = bounded(rows || result.rows.map((row) => Object.values(row)));
-  const meta = { format, report, filters: f, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files };
+  const meta = { format, report, filters: f, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files, employeeProfile, employeeHistory };
   if (format === 'zip' && !files && report !== 'employee_history') meta.files = { [`${filename}.csv`]: makeCsv(headers, rows) };
   record(req, report, format, f, rows.length).then(() => sendReport(res, meta)).catch((error) => {
     console.error('Ekspor gagal:', error.message); if (!res.headersSent) res.status(500).json({ message: 'Berkas laporan gagal dibuat.' }); else res.destroy(error);

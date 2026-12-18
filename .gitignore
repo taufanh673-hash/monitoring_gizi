@@ -24,3 +24,10 @@ playwright-report/
 playwright/.auth/
 
 # Database backups and test artifacts
+
+# Local environment and temporary files
+venvcls/
+tmp/
+~$*.docx
+__pycache__/
+*.pyc

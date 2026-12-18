@@ -12,12 +12,18 @@ const ageFrom = (value) => {
   return now.getFullYear() - born.getFullYear() - ((now.getMonth() < born.getMonth() || (now.getMonth() === born.getMonth() && now.getDate() < born.getDate())) ? 1 : 0);
 };
 const sexLabel = { female: 'Perempuan', male: 'Laki-laki', other: 'Lainnya', undisclosed: 'Tidak dicantumkan' };
-const metricValue = (history, code) => Number(history?.calculations?.[code]?.value ?? history?.measurements?.[code]?.value);
+const metricValue = (history, code) => {
+  const value = history?.calculations?.[code]?.value ?? history?.measurements?.[code]?.value;
+  return value == null || value === '' ? NaN : Number(value);
+};
+const displayNumber = (value, digits = 2) => value == null || value === '' || !Number.isFinite(Number(value))
+  ? '—' : new Intl.NumberFormat('id-ID', { maximumFractionDigits: digits }).format(Number(value));
 
-export function DirectoryPage({ onToast }) {
+export function DirectoryPage({ onToast, navigationContext }) {
   const [query, setQuery] = useState('');
   const [employees, setEmployees] = useState([]);
   const [units, setUnits] = useState([]);
+  const [directoryUnit, setDirectoryUnit] = useState(navigationContext?.unitId || '');
   const [selectedId, setSelectedId] = useState(null);
   const [profile, setProfile] = useState(null);
   const [history, setHistory] = useState([]);
@@ -35,14 +41,16 @@ export function DirectoryPage({ onToast }) {
   useEffect(() => {
     let active = true; setLoading(true); setError('');
     const timer = setTimeout(() => {
-      api(`/api/petugas/employees?q=${encodeURIComponent(query)}`).then((result) => {
+      const params = new URLSearchParams({ q: query });
+      if (directoryUnit) params.set('unit_id', directoryUnit);
+      api(`/api/petugas/employees?${params}`).then((result) => {
         if (!active) return;
         const items = result.items || []; setEmployees(items);
         if (!items.some((item) => String(item.id) === String(selectedId))) setSelectedId(items[0]?.id || null);
       }).catch((e) => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     }, 220);
     return () => { active = false; clearTimeout(timer); };
-  }, [query]);
+  }, [query, directoryUnit]);
 
   useEffect(() => {
     if (!selectedId) { setProfile(null); setHistory([]); return; }
@@ -75,7 +83,7 @@ export function DirectoryPage({ onToast }) {
   const trendBreakdown = latest?.calculations?.trend?.breakdown || {};
   const getTrendValue = (...keys) => {
     const key = keys.find((candidate) => trendBreakdown[candidate] !== undefined);
-    return key ? trendBreakdown[key] : '—';
+    return key ? displayNumber(trendBreakdown[key]) : '—';
   };
 
   return <>
@@ -95,6 +103,7 @@ export function DirectoryPage({ onToast }) {
     {error && <div className="alert" role="alert">{error}</div>}
     <Panel title="Cari Karyawan" subtitle="Data aktif dari direktori karyawan.">
       <label className="search-box directory-search"><Icon name="search" /><input className="search wide-search" placeholder="Cari nama, nomor karyawan, atau unit…" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+      <label>Filter unit direktori<select value={directoryUnit} onChange={(event) => setDirectoryUnit(event.target.value)}><option value="">Semua unit</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label>
       <div className="filter-row"><label>Unit kerja untuk laporan banyak karyawan<select value={filterUnit} onChange={(event) => setFilterUnit(event.target.value)}><option value="">Semua unit yang boleh diakses</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</select></label><label>Dari tanggal<input type="date" value={filterFrom} onChange={(event) => setFilterFrom(event.target.value)} /></label><label>Sampai tanggal<input type="date" value={filterTo} onChange={(event) => setFilterTo(event.target.value)} /></label></div>
       <div className="filter-row"><label>Tahun tren bulanan<input type="number" min="1900" max="2100" value={reportYear} onChange={(event) => setReportYear(event.target.value)} /></label><label>Tahun awal tren tahunan<input type="number" min="1900" max="2100" value={fromYear} onChange={(event) => setFromYear(event.target.value)} /></label><label>Tahun akhir tren tahunan<input type="number" min="1900" max="2100" value={toYear} onChange={(event) => setToYear(event.target.value)} /></label></div>
       <div className="employee-list">
@@ -122,20 +131,20 @@ export function DirectoryPage({ onToast }) {
       <Panel title="Ringkasan Pengukuran Terakhir" subtitle={latest ? `Diperiksa ${formatDate(latest.checked_at)}` : 'Belum ada pemeriksaan tersimpan'}>
         <div className="trend-numbers">
           <span>Berat terkini<strong>{Number.isFinite(metricValue(latest, 'weight_kg')) ? `${metricValue(latest, 'weight_kg')} kg` : '—'}</strong></span>
-          <span>BMI<strong>{latest?.calculations?.bmi?.value ?? '—'}</strong></span>
-          <span>BMR<strong>{latest?.calculations?.bmr?.value ?? '—'}</strong></span>
-          <span>TDEE<strong>{latest?.calculations?.tdee?.value ?? '—'}</strong></span>
+          <span>BMI<strong>{displayNumber(latest?.calculations?.bmi?.value)}</strong></span>
+          <span>BMR<strong>{displayNumber(latest?.calculations?.bmr?.value, 0)}</strong></span>
+          <span>TDEE<strong>{displayNumber(latest?.calculations?.tdee?.value, 0)}</strong></span>
         </div>
         {chartHistory.length > 1 ? <div className="mini-trend trend-dual">
           <div><b>Berat (kg)</b><svg viewBox="0 0 400 115" preserveAspectRatio="none" aria-label="Grafik tren berat"><path d={trendPath(chartHistory.map((item) => metricValue(item, 'weight_kg')))} fill="none" stroke="currentColor" strokeWidth="3" /></svg></div>
-          <div><b>BMI</b><svg viewBox="0 0 400 115" preserveAspectRatio="none" aria-label="Grafik tren BMI"><path d={trendPath(chartHistory.map((item) => Number(item.calculations?.bmi?.value)))} fill="none" stroke="currentColor" strokeWidth="3" /></svg></div>
+          <div><b>BMI</b><svg viewBox="0 0 400 115" preserveAspectRatio="none" aria-label="Grafik tren BMI"><path d={trendPath(chartHistory.map((item) => metricValue(item, 'bmi')))} fill="none" stroke="currentColor" strokeWidth="3" /></svg></div>
           <div className="trend-months">Urutan pemeriksaan dari lama ke terbaru</div>
         </div> : <p className="empty-state">Grafik tren berat dan BMI tersedia setelah ada minimal dua pemeriksaan final.</p>}
         <div className="profile-facts trend-facts">
-          <div><small>PERUBAHAN BERAT</small><b>{latest?.calculations?.weight_change?.value ?? '—'}{latest?.calculations?.weight_change?.value != null ? '%' : ''}</b></div>
-          <div><small>WHtR</small><b>{latest?.calculations?.waist_height_ratio?.value ?? '—'}</b></div>
-          <div><small>RATA-RATA BERGERAK 3 BLN</small><b>{getTrendValue('moving_average_3m','ma3','moving_average')}</b></div>
-          <div><small>SLOPE TREN 6 BLN</small><b>{getTrendValue('slope_6m','slope')}</b></div>
+          <div><small>PERUBAHAN BERAT</small><b>{displayNumber(latest?.calculations?.weight_change?.value)}{latest?.calculations?.weight_change?.value != null ? '%' : ''}</b></div>
+          <div><small>WHtR</small><b>{displayNumber(latest?.calculations?.waist_height_ratio?.value)}</b></div>
+          <div><small>RATA-RATA BERGERAK 3 BLN</small><b>{getTrendValue('moving_average_3_month','moving_average_3m','ma3','moving_average')}</b></div>
+          <div><small>SLOPE TREN 6 BLN</small><b>{getTrendValue('slope_kg_per_month','slope_6m','slope')}</b></div>
         </div>
       </Panel>
       <Panel title="Riwayat Pemeriksaan" subtitle="Mengikuti data dan versi aturan pada setiap pemeriksaan" className="wide-panel">

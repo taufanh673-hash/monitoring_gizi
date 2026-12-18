@@ -23,6 +23,7 @@ export default function AppShell({ user, onLogout }) {
   const allowed = rolePages[user.role] || [];
   const items = menus[user.role] || [];
   const [page, setPage] = useState(allowed[0] || 'myhome');
+  const [navigationContext, setNavigationContext] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [notificationMenuOpen, setNotificationMenuOpen] = useState(false);
@@ -31,9 +32,10 @@ export default function AppShell({ user, onLogout }) {
   const profileMenuRef = useRef(null);
   const notificationMenuRef = useRef(null);
   const notify = (message) => { setToast(message); setTimeout(() => setToast(''), 3200); };
-  const navigate = (id) => {
+  const navigate = (id, context = null) => {
     if (canAccessPage(user.role, id)) {
       setPage(id);
+      setNavigationContext(context);
       setSidebarOpen(false);
     }
   };
@@ -62,7 +64,7 @@ export default function AppShell({ user, onLogout }) {
     }
   };
   const Page = canAccessPage(user.role, page) ? pages[page] : pages[allowed[0]];
-  const props = { onToast: notify, onNavigate: navigate, user };
+  const props = { onToast: notify, onNavigate: navigate, navigationContext, user };
 
   return (
     <div className="app-frame">

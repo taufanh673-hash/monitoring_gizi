@@ -58,10 +58,10 @@ router.get('/dashboard', asyncHandler(async (req, res, next) => {
     const unitId = req.query.unit_id ? Number(req.query.unit_id) : null;
     if (unitId !== null && (!Number.isSafeInteger(unitId) || unitId < 1)) return res.status(400).json({ message: 'Unit dashboard tidak valid.' });
     const bmiCategory = String(req.query.bmi_category || '').trim().slice(0, 80) || null;
-    const [totals, analytics, unitAnalytics, priorities] = await Promise.all([
+    const [totals, analytics, unitAnalytics, priorities, categories] = await Promise.all([
       req.app.locals.pool.query(`
         SELECT COUNT(DISTINCT es.id)::int AS schedules,
-          COUNT(DISTINCT e.id) FILTER (WHERE e.status='active')::int AS participants,
+          COUNT(DISTINCT (es.id,e.id)) FILTER (WHERE e.id IS NOT NULL)::int AS participants,
           COUNT(DISTINCT nc.id) FILTER (WHERE nc.status='final')::int AS finalized,
           COUNT(DISTINCT nc.id) FILTER (WHERE nc.status='draft')::int AS drafts
         FROM exam_schedules es
@@ -76,6 +76,7 @@ router.get('/dashboard', asyncHandler(async (req, res, next) => {
             MAX(cr.category) FILTER (WHERE cr.metric_code='bmi') AS bmi_category,
             MAX(cr.value) FILTER (WHERE cr.metric_code='risk_score') AS risk_score,
             MAX(cr.category) FILTER (WHERE cr.metric_code='risk_score') AS risk_category,
+            MAX(cr.breakdown_json->>'priority') FILTER (WHERE cr.metric_code='risk_score') AS risk_priority,
             BOOL_OR(cr.metric_code='anomaly' AND (cr.calculation_status='flagged' OR COALESCE(cr.value,0)>0
               OR lower(COALESCE(cr.category,'')) ~ '(anomal|flag|true)')) AS anomaly_flag
           FROM nutrition_checks nc JOIN employees e ON e.id=nc.employee_id
@@ -91,7 +92,7 @@ router.get('/dashboard', asyncHandler(async (req, res, next) => {
           ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY bmi))::numeric,2) AS median_bmi,
           ROUND(AVG(risk_score),2) AS average_risk_score,
           ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY risk_score))::numeric,2) AS median_risk_score,
-          COUNT(*) FILTER (WHERE lower(COALESCE(risk_category,'')) ~ '(high|tinggi|urgent)')::int AS high_risk,
+          COUNT(*) FILTER (WHERE risk_priority IN ('high','urgent') OR (risk_priority IS NULL AND lower(COALESCE(risk_category,'')) ~ '(high|tinggi|urgent)'))::int AS high_risk,
           COUNT(*) FILTER (WHERE anomaly_flag)::int AS anomalies,
           COALESCE((SELECT jsonb_object_agg(d.category,d.total) FROM (
             SELECT COALESCE(NULLIF(bmi_category,''),'Belum dihitung') AS category,COUNT(*)::int AS total
@@ -109,6 +110,7 @@ router.get('/dashboard', asyncHandler(async (req, res, next) => {
             MAX(cr.category) FILTER (WHERE cr.metric_code='bmi') AS bmi_category,
             MAX(cr.value) FILTER (WHERE cr.metric_code='risk_score') AS risk_score,
             MAX(cr.category) FILTER (WHERE cr.metric_code='risk_score') AS risk_category,
+            MAX(cr.breakdown_json->>'priority') FILTER (WHERE cr.metric_code='risk_score') AS risk_priority,
             BOOL_OR(cr.metric_code='anomaly' AND (cr.calculation_status='flagged' OR COALESCE(cr.value,0)>0
               OR lower(COALESCE(cr.category,'')) ~ '(anomal|flag|true)')) AS anomaly_flag
           FROM nutrition_checks nc JOIN employees e ON e.id=nc.employee_id
@@ -124,7 +126,7 @@ router.get('/dashboard', asyncHandler(async (req, res, next) => {
           ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY m.bmi))::numeric,2) AS median_bmi,
           ROUND(AVG(m.risk_score),2) AS average_risk_score,
           ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY m.risk_score))::numeric,2) AS median_risk_score,
-          COUNT(m.id) FILTER (WHERE lower(COALESCE(m.risk_category,'')) ~ '(high|tinggi|urgent)')::int AS high_risk,
+          COUNT(m.id) FILTER (WHERE m.risk_priority IN ('high','urgent') OR (m.risk_priority IS NULL AND lower(COALESCE(m.risk_category,'')) ~ '(high|tinggi|urgent)'))::int AS high_risk,
           COUNT(m.id) FILTER (WHERE m.anomaly_flag)::int AS anomalies,
           COALESCE((SELECT jsonb_object_agg(d.category,d.total) FROM (
             SELECT COALESCE(NULLIF(m2.bmi_category,''),'Belum dihitung') AS category,COUNT(*)::int AS total
@@ -145,12 +147,17 @@ router.get('/dashboard', asyncHandler(async (req, res, next) => {
         WHERE fu.assignee_id=$1 AND fu.status IN ('open','assigned','in_progress')
         ORDER BY COALESCE(cr.value,0) DESC,
           GREATEST(CURRENT_DATE-fu.due_date,0) DESC,fu.created_at ASC LIMIT 6`, [req.user.id]),
+      req.app.locals.pool.query(`SELECT DISTINCT cr.category FROM calculation_results cr
+        JOIN nutrition_checks nc ON nc.id=cr.check_id JOIN employees e ON e.id=nc.employee_id
+        WHERE nc.status='final' AND nc.checked_at >= $1::date AND nc.checked_at < $2::date
+          AND ($3::bigint IS NULL OR e.unit_id=$3) AND cr.metric_code='bmi' AND NULLIF(cr.category,'') IS NOT NULL
+        ORDER BY cr.category`, [startDate, endDate, unitId]),
     ]);
     const row = totals.rows[0];
     res.json({
       period, granularity, unit_id: unitId, bmi_category: bmiCategory,
       summary: { ...row, ...analytics.rows[0], progress: row.participants ? Math.round(row.finalized * 100 / row.participants) : 0 },
-      units: unitAnalytics.rows, priorities: priorities.rows,
+      units: unitAnalytics.rows, priorities: priorities.rows, bmi_categories: categories.rows.map((row) => row.category),
     });
   } catch (error) { next(error); }
 }));
@@ -334,12 +341,15 @@ router.delete('/schedules/:id', asyncHandler(async (req, res, next) => {
 router.get('/employees', asyncHandler(async (req, res, next) => {
   try {
     const q = `%${String(req.query.q || '').trim().slice(0, 100)}%`;
-    const result = await req.app.locals.pool.query(`SELECT e.id,e.employee_no,e.name,e.sex,e.birth_date,e.unit_id,
+    const unitId = req.query.unit_id ? Number(req.query.unit_id) : null;
+    if (unitId !== null && (!Number.isSafeInteger(unitId) || unitId < 1)) return res.status(400).json({ message: 'Unit tidak valid.' });
+    const result = await req.app.locals.pool.query(`SELECT e.id,e.employee_no,e.name,e.sex,e.birth_date::text AS birth_date,e.unit_id,
       u.name AS unit_name,j.name AS job_title_name,e.status,
       (SELECT max(nc.checked_at) FROM nutrition_checks nc WHERE nc.employee_id=e.id AND nc.status='final') AS last_checked
       FROM employees e JOIN units u ON u.id=e.unit_id LEFT JOIN job_titles j ON j.id=e.job_title_id
       WHERE e.deleted_at IS NULL AND (e.name ILIKE $1 OR e.employee_no ILIKE $1 OR u.name ILIKE $1)
-      ORDER BY e.name LIMIT 100`, [q]);
+        AND ($2::bigint IS NULL OR e.unit_id=$2)
+      ORDER BY e.name LIMIT 100`, [q, unitId]);
     res.json({ items: result.rows });
   } catch (error) { next(error); }
 }));
@@ -348,7 +358,7 @@ router.get('/employees/:id/history', asyncHandler(async (req, res, next) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ message: 'ID karyawan tidak valid.' });
   try {
-    const employee = await req.app.locals.pool.query(`SELECT e.id,e.employee_no,e.name,e.sex,e.birth_date,e.status,
+    const employee = await req.app.locals.pool.query(`SELECT e.id,e.employee_no,e.name,e.sex,e.birth_date::text AS birth_date,e.status,
       u.name AS unit_name,j.name AS job_title_name FROM employees e JOIN units u ON u.id=e.unit_id
       LEFT JOIN job_titles j ON j.id=e.job_title_id WHERE e.id=$1 AND e.deleted_at IS NULL`, [id]);
     if (!employee.rowCount) return res.status(404).json({ message: 'Karyawan tidak ditemukan.' });
@@ -577,7 +587,7 @@ router.post('/checks/:id/finalize', asyncHandler(async (req, res, next) => {
       WHERE effective_from <= $1::date AND (effective_to IS NULL OR effective_to >= $1::date)
       ORDER BY effective_from DESC,version DESC LIMIT 1 FOR SHARE`, [check.rows[0].checked_at]);
     if (!rule.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Belum ada versi aturan kalkulasi aktif pada tanggal pemeriksaan. Admin perlu menerbitkan aturan yang telah disetujui.' }); }
-    const employee = await client.query('SELECT id,sex,birth_date FROM employees WHERE id=$1', [check.rows[0].employee_id]);
+    const employee = await client.query('SELECT id,sex,birth_date::text AS birth_date FROM employees WHERE id=$1', [check.rows[0].employee_id]);
     const history = await client.query(`SELECT nc.checked_at,m.value weight_kg
       FROM nutrition_checks nc JOIN measurements m ON m.check_id=nc.id AND m.metric_code='weight_kg'
       WHERE nc.employee_id=$1 AND nc.status='final' AND nc.checked_at<$2

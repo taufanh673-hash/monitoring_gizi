@@ -118,3 +118,50 @@ test('rejects invalid final height and activity factors', () => {
   assert.throws(() => check({ measurements: { height_cm: 0, weight_kg: 80 } }), /Tinggi badan/);
   assert.throws(() => check({ measurements: { height_cm: 180, weight_kg: 80, activity_factor: 1.3 } }), /Faktor aktivitas/);
 });
+
+test('accepts PostgreSQL Date values for age and monthly trends', () => {
+  const result = check({
+    checkedAt: new Date('2026-12-08T10:00:00Z'),
+    employee: { sex: 'female', birth_date: '1990-12-09' },
+    history: [
+      { checked_at: new Date('2026-11-08T10:00:00Z'), weight_kg: 79 },
+      { checked_at: new Date('2026-10-08T10:00:00Z'), weight_kg: 78 },
+    ],
+  });
+  assert.equal(result.summary.age_years, 35);
+  assert.equal(metric(result, 'bmr').value, 10 * 80 + 6.25 * 180 - 5 * 35 - 161);
+  assert.equal(metric(result, 'trend').breakdown_json.slope_kg_per_month, 1);
+});
+
+test('classifies exact BMI boundaries before display rounding', () => {
+  const atBoundary = check({ measurements: { height_cm: 200, weight_kg: 100, activity_factor: 1.2 } });
+  const belowBoundary = check({ measurements: { height_cm: 200, weight_kg: 99.99, activity_factor: 1.2 } });
+  assert.equal(metric(atBoundary, 'bmi').category, 'test-high');
+  assert.equal(metric(belowBoundary, 'bmi').category, 'test-middle');
+});
+
+test('ignores future history and handles missing optional activity', () => {
+  const result = check({ measurements: { height_cm: 180, weight_kg: 80 }, history: [
+    { checked_at: '2027-01-01', weight_kg: 100 },
+    { checked_at: '2026-11-08', weight_kg: 79 },
+  ] });
+  assert.equal(metric(result, 'tdee').calculation_status, 'unavailable');
+  assert.equal(metric(result, 'weight_change').breakdown_json.previous_weight_kg, 79);
+  assert.throws(() => check({ checkedAt: '2026-02-30' }), /Tanggal/);
+  assert.throws(() => check({ measurements: {} }), /Tinggi/);
+});
+
+test('keeps unavailable explanations in JSON, not the 60-character category column', () => {
+  const result = check({ employee: { sex: 'other' }, history: [], measurements: { height_cm: 180, weight_kg: 80 } });
+  for (const row of result.results.filter((item) => item.calculation_status === 'unavailable')) {
+    assert.equal(row.category, null);
+    assert.ok(row.breakdown_json.reason, row.metric_code);
+  }
+  assert.equal(metric(result, 'bmr').calculation_status, 'unavailable');
+  const invalid = structuredClone(testRule.config_json);
+  invalid.bmi_categories[0].label = 'x'.repeat(61);
+  assert.throws(() => validateRuleConfig(invalid), /kategori BMI/);
+  const invalidBand = structuredClone(testRule.config_json);
+  invalidBand.risk_score.bands[0].label = 'x'.repeat(61);
+  assert.throws(() => validateRuleConfig(invalidBand), /Rentang risk score/);
+});

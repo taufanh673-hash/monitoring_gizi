@@ -38,7 +38,7 @@ export function OpsDashboard({ onNavigate, onToast }) {
   }, [granularity, period, unitId, bmiCategory]);
 
   const summary = data?.summary || {};
-  const categoryOptions = useMemo(() => [...new Set((data?.units || []).flatMap((row) => Object.keys(row.bmi_distribution || {})).filter((key) => key !== 'Belum dihitung'))], [data]);
+  const categoryOptions = useMemo(() => [...new Set([...(data?.bmi_categories || []), ...(bmiCategory ? [bmiCategory] : [])])], [data, bmiCategory]);
   const dueLabel = (date) => {
     if (!date) return '—';
     const days = Math.floor((new Date(`${String(date).slice(0, 10)}T00:00:00`).getTime() - new Date().setHours(0, 0, 0, 0)) / 86400000);
@@ -98,9 +98,9 @@ export function OpsDashboard({ onNavigate, onToast }) {
       </Panel>
     </div>
     <Panel title="Ringkasan per Unit" subtitle="Agregat pemeriksaan final sesuai filter; halaman ini tidak menampilkan data individu.">
-      <SimpleTable headers={["UNIT KERJA", "PESERTA", "RATA-RATA BMI", "MEDIAN BMI", "RATA-RATA RISIKO", "RISIKO TINGGI", "ANOMALI", "DISTRIBUSI BMI"]}>
+      <SimpleTable headers={["UNIT KERJA", "PESERTA", "RATA-RATA BMI", "MEDIAN BMI", "RATA-RATA RISIKO", "RISIKO TINGGI", "ANOMALI", "DISTRIBUSI BMI", "DETAIL"]}>
         {(data?.units || []).map((row) => <tr key={row.unit_id}>
-          <td><b>{row.unit_name}</b><small className="cell-sub">{row.unit_code}</small></td><td>{row.screened}</td><td>{row.average_bmi ?? '—'}</td><td>{row.median_bmi ?? '—'}</td><td>{row.average_risk_score ?? '—'}</td><td>{row.high_risk}</td><td>{row.anomalies}</td><td>{distributionText(row.bmi_distribution)}</td>
+          <td><b>{row.unit_name}</b><small className="cell-sub">{row.unit_code}</small></td><td>{row.screened}</td><td>{row.average_bmi ?? '—'}</td><td>{row.median_bmi ?? '—'}</td><td>{row.average_risk_score ?? '—'}</td><td>{row.high_risk}</td><td>{row.anomalies}</td><td>{distributionText(row.bmi_distribution)}</td><td><button className="link-btn" onClick={() => onNavigate('directory', { unitId: String(row.unit_id) })}>Lihat karyawan</button></td>
         </tr>)}
       </SimpleTable>
       {loading && <p className="empty-state">Memuat ringkasan…</p>}
