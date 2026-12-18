@@ -13,15 +13,34 @@ export function makeCsv(headers, rows) {
 
 const pdfPlain = (value) => display(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, ' ');
 const pdfText = (value) => pdfPlain(value).replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
-function pdfPage(title, subtitle, headers, rows, page, totalPages, charts, landscape) {
+const dateOnly = value => value ? (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10) : '-';
+const sexName = value => ({ female: 'Perempuan', male: 'Laki-laki', other: 'Lainnya', undisclosed: 'Tidak dicantumkan' })[value] || '-';
+const statusName = value => ({ active: 'Aktif', inactive: 'Tidak Aktif', locked: 'Terkunci' })[value] || value || '-';
+function pdfPage(title, subtitle, headers, rows, page, totalPages, charts, landscape, bio, chartOnly) {
   const width = landscape ? 842 : 595, height = landscape ? 595 : 842, tableWidth = width - 84;
-  const top = height - 45;
-  const commands = ['0.12 0.22 0.27 rg', `BT /F1 18 Tf 42 ${top} Td (${pdfText(title)}) Tj ET`,
-    `BT /F1 9 Tf 42 ${top - 18} Td (${pdfText(subtitle)}) Tj ET`, '0.03 0.48 0.45 rg', `42 ${top - 37} ${tableWidth} 1 re f`];
-  let y = top - 55;
-  if (page === 0 && charts?.length) {
+  const commands = [];
+  drawEmployeeHeader(commands, title, page + 1, totalPages, width, height);
+  const top = height - 116;
+  sectionTitle(commands, '1', bio?.employee_no ? 'BIODATA KARYAWAN' : 'INFORMASI PENGGUNA', top);
+  const fields = bio?.employee_no
+    ? [['Nama Lengkap', bio.name], ['Kode Karyawan', bio.employee_no], ['Unit Kerja', bio.unit_name], ['Jabatan', bio.job_title],
+       ['Jenis Kelamin', sexName(bio.sex)], ['Tanggal Lahir', dateOnly(bio.birth_date)], ['Status', statusName(bio.status)]]
+    : [['Nama', bio?.name], ['Username', bio?.username], ['Peran', bio?.role], ['Jenis Laporan', title]];
+  const columns = 2, fieldWidth = (tableWidth - 20) / columns;
+  fields.forEach(([label, value], index) => employeeField(commands, label, value,
+    42 + (index % columns) * (fieldWidth + 20), top - 25 - Math.floor(index / columns) * 35, fieldWidth));
+  let y = top - 25 - Math.ceil(fields.length / columns) * 35 - 12;
+  sectionTitle(commands, '2', chartOnly ? 'TREN DAN STATISTIK' : 'DATA LAPORAN', y);
+  y -= 20;
+  commands.push('0.12 0.22 0.27 rg', `BT /F2 9 Tf 42 ${y} Td (${pdfText(String(title).slice(0, 90))}) Tj ET`);
+  y -= 15;
+  if (subtitle && page === 0) {
+    commands.push('0.36 0.41 0.43 rg', `BT /F1 7 Tf 42 ${y} Td (${pdfText(String(subtitle).slice(0, Math.floor(tableWidth / 4)))}) Tj ET`);
+    y -= 14;
+  }
+  if (chartOnly && charts?.length) {
     const cols = charts.length > 1 ? 2 : 1, gap = 18, graphW = (tableWidth - gap * (cols - 1)) / cols;
-    const graphH = 88;
+    const graphH = 76;
     charts.slice(0, 6).forEach((chart, index) => {
       const col = index % cols, row = Math.floor(index / cols), gx = 42 + col * (graphW + gap), gy = y - row * (graphH + 9);
       commands.push(`0.95 0.97 0.97 rg ${gx} ${gy - graphH + 5} ${graphW} ${graphH} re f`, '0.12 0.22 0.27 rg',
@@ -30,7 +49,7 @@ function pdfPage(title, subtitle, headers, rows, page, totalPages, charts, lands
       if (points.length > 1) {
         const values = points.map((point) => Number(point.value)), min = Math.min(...values), max = Math.max(...values), range = max - min || 1;
         const px = (i) => gx + 14 + i * (graphW - 28) / Math.max(points.length - 1, 1);
-        const py = (value) => gy - 66 + (value - min) * 30 / range;
+        const py = (value) => gy - 55 + (value - min) * 27 / range;
         commands.push('0.02 0.49 0.45 RG 1.5 w');
         points.forEach((point, i) => {
           const x = px(i), valueY = py(Number(point.value));
@@ -38,15 +57,15 @@ function pdfPage(title, subtitle, headers, rows, page, totalPages, charts, lands
           if (i) commands.push(`${px(i - 1)} ${py(Number(points[i - 1].value))} m ${x} ${valueY} l S`);
           commands.push('0.12 0.22 0.27 rg', `BT /F1 6 Tf ${x - 9} ${valueY + 5} Td (${pdfText(Number(point.value).toFixed(1))}) Tj ET`);
         });
-        commands.push(`BT /F1 6 Tf ${gx + 6} ${gy - 80} Td (Y: nilai | X: ${pdfText(points[0].label || '')} s.d. ${pdfText(points.at(-1).label || '')}) Tj ET`);
+        commands.push(`BT /F1 6 Tf ${gx + 6} ${gy - 69} Td (Y: nilai | X: ${pdfText(points[0].label || '')} s.d. ${pdfText(points.at(-1).label || '')}) Tj ET`);
       } else {
         commands.push('0.35 0.4 0.43 rg', `BT /F1 7 Tf ${gx + 10} ${gy - 52} Td (Data belum cukup untuk tren) Tj ET`);
       }
     });
-    y -= Math.ceil(Math.min(charts.length, 6) / cols) * (graphH + 9) + 5;
+    return commands.join('\n');
   }
-  const widths = headers.map(() => 758 / Math.max(headers.length, 1));
-  const headerH = 24, rowH = Math.min(24, Math.max(16, Math.floor((y - 65) / Math.max(rows.length, 1))));
+  const widths = headers.map(() => tableWidth / Math.max(headers.length, 1));
+  const headerH = 24, rowH = 18;
   commands.push('0.03 0.48 0.45 rg', `42 ${y - headerH} ${tableWidth} ${headerH} re f`, '1 1 1 rg');
   headers.forEach((header, i) => commands.push(`BT /F1 8 Tf ${42 + widths.slice(0, i).reduce((a, b) => a + b, 0) + 4} ${y - 16} Td (${pdfText(String(header).slice(0, 22))}) Tj ET`));
   y -= headerH;
@@ -61,13 +80,24 @@ function pdfPage(title, subtitle, headers, rows, page, totalPages, charts, lands
   commands.push('0.4 0.45 0.48 rg', `BT /F1 8 Tf 42 28 Td (NutriCare | Rahasia - hasil screening, bukan diagnosis | Halaman ${page + 1} dari ${totalPages}) Tj ET`);
   return commands.join('\n');
 }
-export function makePdf({ title, subtitle, headers, rows, chart, charts }) {
-  const landscape = headers.length > 6, pageWidth = landscape ? 842 : 595, pageHeight = landscape ? 595 : 842;
+export function makePdf({ title, subtitle, headers, rows, chart, charts, bio }) {
+  const landscape = headers.length > 4, pageWidth = landscape ? 842 : 595, pageHeight = landscape ? 595 : 842;
   const chartSeries = charts || (chart?.length ? [{ label: chart[0].label || 'Tren BMI', points: chart }] : []);
-  const rowsPerPage = chartSeries.length ? (landscape ? 8 : 15) : 23;
-  const pages = [];
-  const pageCount = Math.max(1, Math.ceil(rows.length / rowsPerPage));
-  for (let i = 0; i < pageCount; i += 1) pages.push(pdfPage(title, subtitle, headers, rows.slice(i * rowsPerPage, (i + 1) * rowsPerPage), i, pageCount, chartSeries, landscape));
+  const rowsPerPage = landscape ? 12 : 24;
+  const descriptors = [];
+  for (let i = 0; i < chartSeries.length; i += 4) {
+    descriptors.push({ headers: [], rows: [], chartOnly: true, charts: chartSeries.slice(i, i + 4) });
+  }
+  // Split wide tables into readable column groups without dropping metrics.
+  const columnsPerPage = landscape ? 6 : 4;
+  for (let col = 0; col < Math.max(headers.length, 1); col += columnsPerPage) {
+    const groupHeaders = headers.slice(col, col + columnsPerPage);
+    const groupRows = rows.map(row => row.slice(col, col + columnsPerPage));
+    for (let start = 0; start < Math.max(groupRows.length, 1); start += rowsPerPage) {
+      descriptors.push({ headers: groupHeaders, rows: groupRows.slice(start, start + rowsPerPage), chartOnly: false });
+    }
+  }
+  const pages = descriptors.map((part, i) => pdfPage(title, subtitle, part.headers, part.rows, i, descriptors.length, part.charts || [], landscape, bio, part.chartOnly));
   return makePdfDocument(pages, pageWidth, pageHeight);
 }
 
@@ -123,13 +153,16 @@ function drawEmployeeLogo(commands) {
     '1 1 1 RG 1.3 w 55 779 m 68 791 l S');
 }
 
-function drawEmployeeHeader(commands, title, page, totalPages) {
+function drawEmployeeHeader(commands, title, page, totalPages, width = 595, height = 842) {
+  commands.push(`q 1 0 0 1 0 ${height - 842} cm`);
   drawEmployeeLogo(commands);
-  commands.push('0.08 0.12 0.14 rg', 'BT /F1 15 Tf 102 792 Td (SISTEM MONITORING) Tj ET',
-    'BT /F1 15 Tf 102 773 Td (GIZI KARYAWAN) Tj ET',
-    '0.38 0.43 0.45 rg', `BT /F1 8 Tf 400 791 Td (${pdfText(title)}) Tj ET`,
-    `BT /F1 7 Tf 400 776 Td (NutriCare | Rahasia) Tj ET`,
-    '0.08 0.12 0.14 RG 0.8 w 42 752 m 553 752 l S');
+  commands.push('Q');
+  const top = height - 50, right = width - 190;
+  commands.push('0.08 0.12 0.14 rg', `BT /F1 15 Tf 102 ${top} Td (SISTEM MONITORING) Tj ET`,
+    `BT /F1 15 Tf 102 ${top - 19} Td (GIZI KARYAWAN) Tj ET`,
+    '0.38 0.43 0.45 rg', `BT /F1 8 Tf ${right} ${top} Td (${pdfText(String(title).slice(0, 32))}) Tj ET`,
+    `BT /F1 7 Tf ${right} ${top - 15} Td (NutriCare | Rahasia) Tj ET`,
+    `0.08 0.12 0.14 RG 0.8 w 42 ${height - 90} m ${width - 42} ${height - 90} l S`);
   commands.push('0.37 0.42 0.44 rg', `BT /F1 7 Tf 42 27 Td (NutriCare | Data pemeriksaan bukan diagnosis | Halaman ${page} dari ${totalPages}) Tj ET`);
 }
 
@@ -251,7 +284,7 @@ function employeeBioCommands(commands, employee) {
   const sexLabel = ({ female: 'Perempuan', male: 'Laki-laki', other: 'Lainnya', undisclosed: 'Tidak dicantumkan' })[employee.sex] || employee.sex || '-';
   const statusLabel = employee.status === 'active' ? 'Aktif' : employee.status === 'inactive' ? 'Tidak Aktif' : employee.status || '-';
   employeeField(commands, 'Jenis Kelamin', sexLabel, 42, 620, 150);
-  employeeField(commands, 'Tanggal Lahir', employee.birth_date || '-', 222, 620, 150);
+  employeeField(commands, 'Tanggal Lahir', dateOnly(employee.birth_date), 222, 620, 150);
   employeeField(commands, 'Status', statusLabel, 402, 620, 150);
 }
 
@@ -260,7 +293,9 @@ export function makeEmployeePdf({ title, employee, history = [] }) {
   const firstRows = history.slice(0, 6), remaining = history.slice(6);
   const continuationChunks = [];
   for (let i = 0; i < remaining.length; i += 30) continuationChunks.push(remaining.slice(i, i + 30));
-  const totalPages = 1 + continuationChunks.length;
+  const detailChunks = [];
+  for (let i = 0; i < history.length; i += 2) detailChunks.push(history.slice(i, i + 2));
+  const totalPages = 1 + continuationChunks.length + detailChunks.length;
 
   const first = [];
   drawEmployeeHeader(first, 'LAPORAN INDIVIDU', 1, totalPages);
@@ -276,6 +311,7 @@ export function makeEmployeePdf({ title, employee, history = [] }) {
   } else {
     drawRecommendations(first, history, Math.min(tableEnd - 25, 158), 3);
   }
+  if (history.length) first.push('0.36 0.41 0.43 rg', 'BT /F1 7 Tf 42 48 Td (Rincian hasil pemeriksaan tersedia pada halaman berikutnya.) Tj ET');
   pages.push(first.join('\n'));
 
   continuationChunks.forEach((chunk, index) => {
@@ -284,6 +320,38 @@ export function makeEmployeePdf({ title, employee, history = [] }) {
     commands.push('0.08 0.13 0.15 rg', `BT /F1 11 Tf 42 724 Td (3. RINGKASAN PEMERIKSAAN - LANJUTAN) Tj ET`);
     const tableEndY = drawEmployeeTable(commands, chunk, 704, true);
     if (index === continuationChunks.length - 1) drawRecommendations(commands, history, tableEndY - 18, 3);
+    pages.push(commands.join('\n'));
+  });
+  detailChunks.forEach((chunk, index) => {
+    const commands = [];
+    drawEmployeeHeader(commands, 'RINCIAN HASIL PEMERIKSAAN', 2 + continuationChunks.length + index, totalPages);
+    sectionTitle(commands, '5', 'RINCIAN HASIL PEMERIKSAAN', 726);
+    chunk.forEach((row, position) => {
+      const top = 700 - position * 305;
+      commands.push('0.07 0.43 0.37 rg', `BT /F2 10 Tf 42 ${top} Td (Pemeriksaan ${pdfText(dateOnly(row.checked_at))} | ${pdfText(row.status)}) Tj ET`);
+      const metrics = [
+        ['Tinggi (cm)', row.measurements?.height_cm?.value], ['Berat (kg)', metricValue(row, 'weight_kg')],
+        ['Lingkar pinggang (cm)', metricValue(row, 'waist_cm')], ['Faktor aktivitas', row.measurements?.activity_factor?.value],
+        ['BMI', metricValue(row, 'bmi')], ['Kategori BMI', row.calculations?.bmi?.category],
+        ['BMR', metricValue(row, 'bmr')], ['TDEE', metricValue(row, 'tdee')],
+        ['Rasio pinggang/tinggi', metricValue(row, 'waist_height_ratio')], ['Perubahan berat (%)', metricValue(row, 'weight_change')],
+        ['Skor risiko', metricValue(row, 'risk_score')], ['Kategori risiko', row.calculations?.risk_score?.category],
+        ['Anomali', row.calculations?.anomaly?.category], ['Versi aturan', row.rule_code ? `${row.rule_code} v${row.version}` : null],
+        ['Petugas pemeriksa', row.examiner_name], ['Usia saat pemeriksaan', row.age_at_exam],
+        ['Moving average 3 bulan', row.calculations?.trend?.breakdown?.moving_average_3_month],
+        ['Slope (kg/bulan)', row.calculations?.trend?.breakdown?.slope_kg_per_month],
+        ['Prioritas tindak lanjut', row.follow_up_priority], ['Tenggat tindak lanjut', row.follow_up_due_date ? dateOnly(row.follow_up_due_date) : null],
+        ['Status tindak lanjut', row.follow_up_status], ['Periode', row.period]
+      ];
+      metrics.forEach(([label, value], i) => {
+        const x = i % 2 ? 318 : 42, y = top - 20 - Math.floor(i / 2) * 17;
+        commands.push('0.12 0.16 0.17 rg', `BT /F1 8 Tf ${x} ${y} Td (${pdfText(label)}: ${pdfText(value == null ? '-' : value)}) Tj ET`);
+      });
+      const note = String(row.notes || '-'), y = top - 212;
+      commands.push(`BT /F1 8 Tf 42 ${y} Td (Catatan: ${pdfText(note.slice(0, 100))}) Tj ET`);
+      if (note.length > 100) commands.push(`BT /F1 8 Tf 42 ${y - 12} Td (${pdfText(note.slice(100, 200))}) Tj ET`);
+      if (row.follow_up_note) commands.push(`BT /F1 8 Tf 42 ${y - 25} Td (Tindak lanjut: ${pdfText(String(row.follow_up_note).slice(0, 90))}) Tj ET`);
+    });
     pages.push(commands.join('\n'));
   });
   return makePdfDocument(pages, pageWidth, pageHeight);
@@ -306,7 +374,7 @@ export function makeZip(files) {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(centrals.length, 8); end.writeUInt16LE(centrals.length, 10); end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, ...centrals, end]);
 }
-export function sendReport(res, { format, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files, employeeProfile, employeeHistory }) {
+export function sendReport(res, { format, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files, employeeProfile, employeeHistory, reportBio }) {
   const baseName = safeName(filename || title), createdDate = new Date().toISOString().slice(0, 10);
   const name = `NutriCare_${baseName}_${createdDate}`;
   res.set('Cache-Control', 'no-store');
@@ -316,7 +384,7 @@ export function sendReport(res, { format, filename, title, subtitle, headers, ro
   if (format === 'pdf') {
     const pdf = employeeProfile
       ? makeEmployeePdf({ title, employee: employeeProfile, history: employeeHistory || [] })
-      : makePdf({ title, subtitle, headers: pdfHeaders || headers, rows: pdfRows || rows, chart, charts });
+      : makePdf({ title, subtitle, headers: pdfHeaders || headers, rows: pdfRows || rows, chart, charts, bio: reportBio });
     res.type('application/pdf').attachment(`${name}.pdf`).send(pdf); return;
   }
   if (format === 'zip') { res.type('application/zip').attachment(`${name}.zip`).send(makeZip(files || { [`${name}.csv`]: makeCsv(headers, rows) })); return; }

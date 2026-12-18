@@ -69,6 +69,8 @@ router.post('/export', asyncHandler(async (req, res) => {
   if (!['csv', 'pdf', 'zip'].includes(format)) return res.status(400).json({ message: 'Format harus CSV, PDF, atau ZIP.' });
   const db = req.app.locals.pool;
   let result, title, headers, rows, filename, subtitle = 'Data diambil dari PostgreSQL dan difilter sesuai hak akses akun.', chart, charts, files, pdfHeaders, pdfRows, employeeProfile, employeeHistory;
+  let reportBio = { name: req.user.name, username: req.user.username,
+    role: req.user.roles.map(role => ({ admin: 'Admin', petugas_gizi: 'Petugas Gizi', karyawan: 'Karyawan' })[role] || role).join(', ') };
 
   if (report === 'master_employees' || report === 'master_units') {
     if (!role(req, 'admin')) return forbidden(res);
@@ -158,8 +160,10 @@ router.post('/export', asyncHandler(async (req, res) => {
       from = `${fromYear}-01-01`; to = `${toYear + 1}-01-01`;
     }
     const data = await queryTrend(db, { employeeId, examinerId: petugas ? req.user.id : null, from, to, grain });
-    const profileResult = await db.query(`SELECT e.employee_no,e.name,u.name unit_name FROM employees e JOIN units u ON u.id=e.unit_id WHERE e.id=$1`, [employeeId]);
+    const profileResult = await db.query(`SELECT e.employee_no,e.name,e.sex,e.birth_date,e.status,j.name job_title,u.name unit_name
+      FROM employees e JOIN units u ON u.id=e.unit_id LEFT JOIN job_titles j ON j.id=e.job_title_id WHERE e.id=$1`, [employeeId]);
     const profile = profileResult.rows[0] || {};
+    if (profile.employee_no) reportBio = profile;
     headers = ['Periode','Jumlah Pemeriksaan','Berat Rata-rata (kg)','BMI Rata-rata','Lingkar Pinggang Rata-rata (cm)','Rasio Pinggang/Tinggi Rata-rata','Skor Risiko Rata-rata','TDEE Rata-rata (kkal)','Moving Average Berat 3 Bulan','Slope Tren (kg/bulan)','Jumlah Anomali','Berat Awal Periode','Berat Akhir Periode','Perubahan Berat','Perubahan Berat (%)'];
     rows = data.map((row) => Object.values(row)); title = grain === 'month' ? 'Tren Gizi Bulanan' : 'Tren Gizi Tahunan';
     filename = `NutriCare_Tren_${grain === 'month' ? 'Bulanan' : 'Tahunan'}_${profile.employee_no || employeeId}`;
@@ -296,11 +300,20 @@ router.post('/export', asyncHandler(async (req, res) => {
       ORDER BY nc.checked_at DESC LIMIT $8`, [req.user.id,unitId,employeeId,from,to,status,riskCategory,maxRows]);
     headers = ['Tanggal Pemeriksaan','Periode','Nomor Induk','Nama Lengkap','Jenis Kelamin','Tanggal Lahir','Usia saat Pemeriksaan','Unit Kerja','Jabatan','Petugas Pemeriksa','Tinggi (cm)','Berat (kg)','Lingkar Pinggang (cm)','Faktor Aktivitas','BMI','Klasifikasi BMI','BMR','TDEE','Rasio Pinggang/Tinggi','Perubahan Berat','Risk Score','Kategori Risiko','Status Pemeriksaan','Catatan','Prioritas Tindak Lanjut','Tenggat Tindak Lanjut','Status Tindak Lanjut'];
     rows = result.rows.map((row) => Object.values(row)); title = 'Data Pemeriksaan Gizi Karyawan'; filename = 'hasil-pemeriksaan-terfilter';
-    pdfHeaders = ['Tanggal','NIK','Nama','Unit','Petugas','Tinggi','Berat','BMI','Kategori BMI','Risk Score','Kategori Risiko','Status','Tindak Lanjut'];
-    pdfRows = result.rows.map((row) => [row.checked_at,row.employee_no,row.employee_name,row.unit_name,row.examiner_name,row.height_cm,row.weight_kg,row.bmi,row.bmi_category,row.risk_score,row.risk_category,row.status,row.follow_up_status]);
+    if (employeeId && result.rows.length) {
+      const row = result.rows[0];
+      reportBio = { employee_no: row.employee_no, name: row.employee_name, sex: row.sex,
+        birth_date: row.birth_date, unit_name: row.unit_name, job_title: row.job_title };
+    }
+    // Keep all examination metrics in the PDF; wide tables are split into column groups.
+    pdfHeaders = ['Tanggal','Periode','Nomor','Nama','Jenis Kelamin','Tanggal Lahir','Usia','Unit','Jabatan','Petugas','Tinggi','Berat','Lingkar Pinggang','Faktor Aktivitas','BMI','Kategori BMI','BMR','TDEE','Rasio','Perubahan Berat','Skor Risiko','Kategori Risiko','Status','Catatan','Prioritas','Tenggat','Status Tindak Lanjut'];
+    pdfRows = result.rows.map((row) => [row.checked_at,row.period,row.employee_no,row.employee_name,row.sex,row.birth_date,row.age_at_exam,row.unit_name,row.job_title,row.examiner_name,row.height_cm,row.weight_kg,row.waist_cm,row.activity_factor,row.bmi,row.bmi_category,row.bmr,row.tdee,row.waist_height_ratio,row.weight_change,row.risk_score,row.risk_category,row.status,row.notes,row.follow_up_priority,row.follow_up_due_date,row.follow_up_status]);
     subtitle = 'Hanya hasil final dari pemeriksaan yang dibuat oleh Petugas Gizi yang sedang masuk.';
   } else if (report === 'my_nutrition_history') {
     if (!role(req, 'karyawan') || !req.user.employee_id) return forbidden(res);
+    const identity = await db.query(`SELECT e.employee_no,e.name,e.sex,e.birth_date,e.status,j.name job_title,u.name unit_name
+      FROM employees e JOIN units u ON u.id=e.unit_id LEFT JOIN job_titles j ON j.id=e.job_title_id WHERE e.id=$1`, [req.user.employee_id]);
+    if (identity.rowCount) reportBio = identity.rows[0];
     result = await db.query(`SELECT nc.checked_at,nc.status,nc.notes,m.metric_code measurement,m.value measurement_value,m.unit measurement_unit,
       cr.metric_code,cr.value,cr.category,cr.calculation_status,cr.formula_version,rv.code rule_code,rv.version
       FROM nutrition_checks nc LEFT JOIN measurements m ON m.check_id=nc.id LEFT JOIN calculation_results cr ON cr.check_id=nc.id
@@ -311,7 +324,7 @@ router.post('/export', asyncHandler(async (req, res) => {
   } else return res.status(400).json({ message: 'Jenis laporan tidak dikenal.' });
 
   rows = bounded(rows || result.rows.map((row) => Object.values(row)));
-  const meta = { format, report, filters: f, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files, employeeProfile, employeeHistory };
+  const meta = { format, report, filters: f, filename, title, subtitle, headers, rows, pdfHeaders, pdfRows, chart, charts, files, employeeProfile, employeeHistory, reportBio };
   if (format === 'zip' && !files && report !== 'employee_history') meta.files = { [`${filename}.csv`]: makeCsv(headers, rows) };
   record(req, report, format, f, rows.length).then(() => sendReport(res, meta)).catch((error) => {
     console.error('Ekspor gagal:', error.message); if (!res.headersSent) res.status(500).json({ message: 'Berkas laporan gagal dibuat.' }); else res.destroy(error);
