@@ -7,7 +7,15 @@ import { ExportDialog } from '../../components/ExportDialog.jsx';
 const numberText = (value, digits = 1) => value === null || value === undefined || !Number.isFinite(Number(value))
   ? '—'
   : new Intl.NumberFormat('id-ID', { maximumFractionDigits: digits }).format(Number(value));
-const dateText = (value, style = 'medium') => value ? new Intl.DateTimeFormat('id-ID', { dateStyle: style }).format(new Date(`${String(value).slice(0, 10)}T00:00:00`)) : '—';
+const dateText = (value, style = 'medium') => {
+  if (!value) return '—';
+  const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return '—';
+  const options = style === 'month'
+    ? { month: 'short', year: 'numeric' }
+    : { dateStyle: ['full', 'long', 'medium', 'short'].includes(style) ? style : 'medium' };
+  return new Intl.DateTimeFormat('id-ID', options).format(date);
+};
 const metric = (row, code) => row?.measurements?.[code]?.value ?? null;
 const calc = (row, code) => row?.calculations?.[code]?.value ?? null;
 const category = (row) => row?.calculations?.bmi?.category || 'Belum tersedia';
